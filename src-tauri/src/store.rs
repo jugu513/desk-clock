@@ -1,0 +1,595 @@
+use crate::models::*;
+use crate::paths;
+use chrono::{DateTime, Local, SecondsFormat};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+pub fn now_str() -> String {
+    Local::now().to_rfc3339_opts(SecondsFormat::Secs, false)
+}
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("写入失败: {e}"))?;
+        f.write_all(bytes).map_err(|e| format!("写入失败: {e}"))?;
+        f.sync_all().ok();
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("保存失败: {e}")
+    })
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let data = serde_json::to_vec_pretty(value).map_err(|e| format!("序列化失败: {e}"))?;
+    write_atomic(path, &data)
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let data = fs::read(path).ok()?;
+    match serde_json::from_slice(&data) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            let mut bak = path.as_os_str().to_os_string();
+            bak.push(".corrupt");
+            let _ = fs::rename(path, PathBuf::from(bak));
+            None
+        }
+    }
+}
+
+pub fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(path) {
+        for entry in rd.flatten() {
+            total += dir_size(&entry.path());
+        }
+    }
+    total
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("创建目录失败: {e}"))?;
+    let rd = fs::read_dir(src).map_err(|e| format!("读取目录失败: {e}"))?;
+    for entry in rd.flatten() {
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if from.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else {
+            fs::copy(&from, &to).map_err(|e| format!("复制失败: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn move_path(from: &Path, to: &Path) -> Result<(), String> {
+    if !from.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    if fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if from.is_dir() {
+        copy_dir_all(from, to)?;
+        fs::remove_dir_all(from).map_err(|e| format!("移动失败: {e}"))?;
+    } else {
+        fs::copy(from, to).map_err(|e| format!("移动失败: {e}"))?;
+        fs::remove_file(from).map_err(|e| format!("移动失败: {e}"))?;
+    }
+    Ok(())
+}
+
+fn is_dir_empty(path: &Path) -> bool {
+    match fs::read_dir(path) {
+        Ok(mut rd) => rd.next().is_none(),
+        Err(_) => true,
+    }
+}
+
+pub struct Store {
+    pub root_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub settings: Settings,
+}
+
+impl Store {
+    pub fn load() -> Store {
+        let root = paths::root_dir();
+        Self::load_at(root, None)
+    }
+
+    pub fn load_at(root_dir: PathBuf, data_dir_override: Option<PathBuf>) -> Store {
+        let _ = fs::create_dir_all(&root_dir);
+        let settings_path = root_dir.join("settings.json");
+        let had_settings = settings_path.exists();
+        let settings: Settings = read_json(&settings_path).unwrap_or_default();
+        if !had_settings {
+            let _ = write_json(&settings_path, &settings);
+        }
+        let data_dir = data_dir_override.unwrap_or_else(|| {
+            let custom = settings.data_dir.trim();
+            if custom.is_empty() {
+                root_dir.clone()
+            } else {
+                PathBuf::from(custom)
+            }
+        });
+        let _ = fs::create_dir_all(data_dir.join("backups"));
+        Store {
+            root_dir,
+            data_dir,
+            settings,
+        }
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.root_dir.join("settings.json")
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.data_dir.join("backups")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.root_dir.join("logs")
+    }
+
+    pub fn paths_info(&self) -> PathsInfo {
+        paths::paths_info(&self.data_dir)
+    }
+
+    pub fn save_settings_file(&self) -> Result<(), String> {
+        write_json(&self.settings_path(), &self.settings)
+    }
+
+    pub fn update_settings(&mut self, mut s: Settings) -> Result<Settings, String> {
+        s.data_dir = self.settings.data_dir.clone();
+        s.last_backup = self.settings.last_backup.clone();
+        s.widget_window = self.settings.widget_window.clone();
+        s.theme = match s.theme.as_str() {
+            "light" | "dark" | "system" => s.theme,
+            _ => "system".into(),
+        };
+        s.widget_style = valid_style(&s.widget_style);
+        s.widget_color = valid_widget_color(&s.widget_color);
+        s.time_format = if s.time_format == "12" { "12".into() } else { "24".into() };
+        s.opacity = s.opacity.clamp(0.35, 1.0);
+        s.font_size = s.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        s.timer_h = s.timer_h.min(99);
+        s.timer_m = s.timer_m.min(59);
+        s.timer_s = s.timer_s.min(59);
+        s.pomodoro_work_min = s.pomodoro_work_min.clamp(1, 180);
+        s.pomodoro_break_min = s.pomodoro_break_min.clamp(1, 60);
+        s.pomodoro_rounds = s.pomodoro_rounds.clamp(1, 12);
+        s.backup_keep = s.backup_keep.clamp(1, 100);
+        s.mode = valid_mode(&s.mode);
+        for hk in [&mut s.hotkey_toggle, &mut s.hotkey_pomodoro] {
+            *hk = hk.trim().to_string();
+            if hk.is_empty() {
+                return Err("热键不能为空".into());
+            }
+        }
+        self.settings = s;
+        self.save_settings_file()?;
+        Ok(self.settings.clone())
+    }
+
+    pub fn set_widget_window_state(&mut self, mut ws: WindowState) -> Result<(), String> {
+        ws.w = ws.w.clamp(160, 1600);
+        ws.h = ws.h.clamp(90, 1200);
+        if ws.scale <= 0.0 {
+            ws.scale = 1.0;
+        }
+        self.settings.widget_window = Some(ws);
+        self.save_settings_file()
+    }
+
+    pub fn set_mode(&mut self, mode: &str) -> Result<Settings, String> {
+        self.settings.mode = valid_mode(mode);
+        self.save_settings_file()?;
+        Ok(self.settings.clone())
+    }
+
+    pub fn set_timer_defaults(&mut self, h: u32, m: u32, s: u32) -> Result<Settings, String> {
+        self.settings.timer_h = h.min(99);
+        self.settings.timer_m = m.min(59);
+        self.settings.timer_s = s.min(59);
+        self.save_settings_file()?;
+        Ok(self.settings.clone())
+    }
+
+    pub fn set_data_dir(&mut self, new_dir: &str) -> Result<Settings, String> {
+        let trimmed = new_dir.trim();
+        let target = if trimmed.is_empty() {
+            self.root_dir.clone()
+        } else {
+            PathBuf::from(trimmed)
+        };
+        if !target.is_absolute() {
+            return Err("请填绝对路径".into());
+        }
+        if target == self.data_dir {
+            return Ok(self.settings.clone());
+        }
+        fs::create_dir_all(&target).map_err(|e| format!("创建目录失败: {e}"))?;
+        if target != self.root_dir && !is_dir_empty(&target) {
+            return Err("目标文件夹不是空的，请选一个空文件夹".into());
+        }
+        move_path(&self.backups_dir(), &target.join("backups"))?;
+        self.data_dir = target.clone();
+        self.settings.data_dir = if target == self.root_dir {
+            String::new()
+        } else {
+            target.to_string_lossy().to_string()
+        };
+        self.save_settings_file()?;
+        Ok(self.settings.clone())
+    }
+
+    fn zip_add_manifest<W: Write + std::io::Seek>(
+        zw: &mut zip::ZipWriter<W>,
+        kind: &str,
+    ) -> Result<(), String> {
+        let manifest = serde_json::json!({
+            "app": "桌面时钟",
+            "version": 1,
+            "kind": kind,
+            "exported_at": now_str()
+        });
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("manifest.json", opts).map_err(|e| format!("打包失败: {e}"))?;
+        zw.write_all(manifest.to_string().as_bytes())
+            .map_err(|e| format!("打包失败: {e}"))?;
+        Ok(())
+    }
+
+    fn write_settings_zip<W: Write + std::io::Seek>(&self, zw: &mut zip::ZipWriter<W>, kind: &str) -> Result<(), String> {
+        Self::zip_add_manifest(zw, kind)?;
+        let settings = serde_json::to_vec_pretty(&self.settings).map_err(|e| format!("序列化失败: {e}"))?;
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zw.start_file("settings.json", opts).map_err(|e| format!("打包失败: {e}"))?;
+        zw.write_all(&settings).map_err(|e| format!("打包失败: {e}"))?;
+        Ok(())
+    }
+
+    pub fn create_backup(&mut self) -> Result<PathBuf, String> {
+        fs::create_dir_all(self.backups_dir()).map_err(|e| format!("创建备份目录失败: {e}"))?;
+        let ts = Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
+        let mut path = self.backups_dir().join(format!("桌面时钟-backup-{ts}.zip"));
+        let mut n = 2;
+        while path.exists() {
+            path = self.backups_dir().join(format!("桌面时钟-backup-{ts}-{n}.zip"));
+            n += 1;
+        }
+        let tmp = self.backups_dir().join(format!(".backup-{ts}.tmp"));
+        {
+            let file = fs::File::create(&tmp).map_err(|e| format!("创建备份失败: {e}"))?;
+            let mut zw = zip::ZipWriter::new(file);
+            self.write_settings_zip(&mut zw, "backup")?;
+            zw.finish().map_err(|e| format!("打包失败: {e}"))?;
+        }
+        fs::rename(&tmp, &path).map_err(|e| format!("保存备份失败: {e}"))?;
+        self.settings.last_backup = Some(now_str());
+        self.save_settings_file()?;
+        self.rotate_backups();
+        Ok(path)
+    }
+
+    pub fn backup_files(&self) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = fs::read_dir(self.backups_dir())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| n.starts_with("桌面时钟-backup-") && n.ends_with(".zip"))
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files.reverse();
+        files
+    }
+
+    fn rotate_backups(&self) {
+        let keep = self.settings.backup_keep.max(1) as usize;
+        for old in self.backup_files().into_iter().skip(keep) {
+            let _ = fs::remove_file(old);
+        }
+    }
+
+    pub fn backup_due(&self) -> bool {
+        let Some(raw) = self.settings.last_backup.as_deref() else {
+            return true;
+        };
+        let Ok(dt) = DateTime::parse_from_rfc3339(raw) else {
+            return true;
+        };
+        (Local::now() - dt.with_timezone(&Local)).num_hours() >= 24
+    }
+
+    pub fn clear_backups(&mut self) -> Result<(), String> {
+        for f in self.backup_files() {
+            let _ = fs::remove_file(f);
+        }
+        self.settings.last_backup = None;
+        self.save_settings_file()
+    }
+
+    pub fn export_zip(&self, dest: &Path) -> Result<PathBuf, String> {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        let tmp = dest.with_extension("zip.tmp");
+        {
+            let file = fs::File::create(&tmp).map_err(|e| format!("创建导出文件失败: {e}"))?;
+            let mut zw = zip::ZipWriter::new(file);
+            self.write_settings_zip(&mut zw, "export")?;
+            zw.finish().map_err(|e| format!("打包失败: {e}"))?;
+        }
+        fs::rename(&tmp, dest).map_err(|e| format!("保存导出文件失败: {e}"))?;
+        Ok(dest.to_path_buf())
+    }
+
+    pub fn import_path(&mut self, path: &Path) -> Result<ImportResult, String> {
+        if !path.exists() {
+            return Err("文件不存在".into());
+        }
+        if !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false)
+        {
+            return Err("只支持导入 .zip 备份".into());
+        }
+        let file = fs::File::open(path).map_err(|e| format!("打开失败: {e}"))?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("不是有效的 zip: {e}"))?;
+        let mut raw: Option<String> = None;
+        for i in 0..archive.len() {
+            let Ok(mut f) = archive.by_index(i) else {
+                continue;
+            };
+            let Some(enclosed) = f.enclosed_name() else {
+                continue;
+            };
+            let name = enclosed.to_string_lossy().replace('\\', "/");
+            if name == "settings.json" || name.ends_with("/settings.json") {
+                let mut s = String::new();
+                if f.read_to_string(&mut s).is_ok() {
+                    raw = Some(s);
+                    break;
+                }
+            }
+        }
+        let Some(raw) = raw else {
+            return Err("压缩包里没有 settings.json，不是桌面时钟导出的文件".into());
+        };
+        let imported: Settings = serde_json::from_str(&raw).map_err(|_| "settings.json 格式不对".to_string())?;
+        self.update_settings(imported)?;
+        Ok(ImportResult { imported: 1, skipped: 0 })
+    }
+
+    pub fn data_usage(&self) -> DataUsage {
+        let backups = self.backup_files();
+        DataUsage {
+            paths: self.paths_info(),
+            data_bytes: dir_size(&self.data_dir),
+            settings_bytes: fs::metadata(self.settings_path()).map(|m| m.len()).unwrap_or(0),
+            backups_bytes: dir_size(&self.backups_dir()),
+            backup_count: backups.len(),
+            webview_bytes: dir_size(&paths::webview_dir()),
+            program_bytes: dir_size(&paths::program_dir()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn new_store() -> (tempfile::TempDir, Store) {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let store = Store::load_at(root, Some(dir.path().to_path_buf()));
+        (dir, store)
+    }
+
+    #[test]
+    fn defaults_and_settings_clamp() {
+        let (_dir, mut store) = new_store();
+        let s = store.settings.clone();
+        assert_eq!(s.theme, "system");
+        assert_eq!(s.widget_style, "card");
+        assert_eq!(s.widget_color, "paper");
+        assert_eq!(s.font_size, 48);
+        assert_eq!(s.timer_m, 5);
+        assert_eq!(s.pomodoro_work_min, 25);
+        assert_eq!(s.pomodoro_break_min, 5);
+        assert_eq!(s.pomodoro_rounds, 4);
+        assert!(s.autostart);
+        assert_eq!(s.hotkey_toggle, "Ctrl+Alt+T");
+        assert_eq!(s.hotkey_pomodoro, "Ctrl+Alt+P");
+        assert_eq!(s.backup_keep, 10);
+
+        let mut next = s.clone();
+        next.theme = "weird".into();
+        next.widget_style = "x".into();
+        next.widget_color = "x".into();
+        next.time_format = "12".into();
+        next.opacity = 0.1;
+        next.font_size = 999;
+        next.pomodoro_work_min = 0;
+        next.pomodoro_break_min = 999;
+        next.pomodoro_rounds = 0;
+        next.backup_keep = 0;
+        next.timer_h = 200;
+        next.timer_m = 200;
+        next.timer_s = 200;
+        next.hotkey_toggle = "  Ctrl+Alt+K  ".into();
+        next.mode = "nope".into();
+        let saved = store.update_settings(next).unwrap();
+        assert_eq!(saved.theme, "system");
+        assert_eq!(saved.widget_style, "card");
+        assert_eq!(saved.widget_color, "paper");
+        assert_eq!(saved.time_format, "12");
+        assert_eq!(saved.opacity, 0.35);
+        assert_eq!(saved.font_size, MAX_FONT_SIZE);
+        assert_eq!(saved.pomodoro_work_min, 1);
+        assert_eq!(saved.pomodoro_break_min, 60);
+        assert_eq!(saved.pomodoro_rounds, 1);
+        assert_eq!(saved.backup_keep, 1);
+        assert_eq!(saved.timer_h, 99);
+        assert_eq!(saved.timer_m, 59);
+        assert_eq!(saved.timer_s, 59);
+        assert_eq!(saved.hotkey_toggle, "Ctrl+Alt+K");
+        assert_eq!(saved.mode, "clock");
+
+        let mut bad = store.settings.clone();
+        bad.hotkey_toggle = "   ".into();
+        assert!(store.update_settings(bad).is_err());
+
+        // 重新加载后设置还在
+        let reloaded = Store::load_at(store.root_dir.clone(), Some(store.data_dir.clone()));
+        assert_eq!(reloaded.settings.font_size, MAX_FONT_SIZE);
+        assert_eq!(reloaded.settings.hotkey_toggle, "Ctrl+Alt+K");
+    }
+
+    #[test]
+    fn window_state_and_mode_saved() {
+        let (_dir, mut store) = new_store();
+        let ws = WindowState {
+            x: -1200,
+            y: 80,
+            w: 9000,
+            h: 10,
+            monitor: "\\\\.\\DISPLAY2".into(),
+            scale: 1.5,
+        };
+        store.set_widget_window_state(ws).unwrap();
+        let saved = store.settings.widget_window.clone().unwrap();
+        assert_eq!(saved.x, -1200);
+        assert_eq!(saved.w, 1600);
+        assert_eq!(saved.h, 90);
+        assert_eq!(saved.scale, 1.5);
+
+        store.set_mode("pomodoro").unwrap();
+        let reloaded = Store::load_at(store.root_dir.clone(), Some(store.data_dir.clone()));
+        assert_eq!(reloaded.settings.mode, "pomodoro");
+        assert!(reloaded.settings.widget_window.is_some());
+
+        // update_settings 不会覆盖窗口位置
+        let mut s = reloaded.settings.clone();
+        s.widget_window = None;
+        let saved = store.update_settings(s).unwrap();
+        assert!(saved.widget_window.is_some());
+    }
+
+    #[test]
+    fn backup_rotation_and_export_import() {
+        let (dir, mut store) = new_store();
+        store.settings.backup_keep = 2;
+        store.save_settings_file().unwrap();
+        let p1 = store.create_backup().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let p2 = store.create_backup().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let p3 = store.create_backup().unwrap();
+        assert!(!p1.exists());
+        assert!(p2.exists() && p3.exists());
+        assert_eq!(store.backup_files().len(), 2);
+        assert!(!store.backup_due());
+
+        let mut changed = store.settings.clone();
+        changed.font_size = 72;
+        changed.widget_color = "dark".into();
+        changed.show_lunar = true;
+        changed.pomodoro_work_min = 30;
+        store.update_settings(changed).unwrap();
+
+        let export = dir.path().join("export.zip");
+        store.export_zip(&export).unwrap();
+        let dir2 = tempdir().unwrap();
+        let mut store2 = Store::load_at(dir2.path().to_path_buf(), Some(dir2.path().to_path_buf()));
+        let res = store2.import_path(&export).unwrap();
+        assert_eq!(res.imported, 1);
+        assert_eq!(store2.settings.font_size, 72);
+        assert_eq!(store2.settings.widget_color, "dark");
+        assert!(store2.settings.show_lunar);
+        assert_eq!(store2.settings.pomodoro_work_min, 30);
+
+        // 不是桌面时钟的 zip 报错
+        let bad = dir.path().join("bad.zip");
+        {
+            let f = fs::File::create(&bad).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            zw.start_file("hello.txt", zip::write::SimpleFileOptions::default()).unwrap();
+            zw.write_all(b"hi").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(store2.import_path(&bad).is_err());
+        assert!(store2.import_path(dir.path()).is_err());
+
+        store2.clear_backups().unwrap();
+        assert_eq!(store2.backup_files().len(), 0);
+        assert!(store2.backup_due());
+    }
+
+    #[test]
+    fn set_data_dir_moves_backups() {
+        let (dir, mut store) = new_store();
+        store.create_backup().unwrap();
+        assert_eq!(store.backup_files().len(), 1);
+
+        let target = dir.path().join("custom-data");
+        fs::create_dir_all(&target).unwrap();
+        let saved = store.set_data_dir(target.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(saved.data_dir, target.to_string_lossy());
+        assert_eq!(store.data_dir, target);
+        assert_eq!(store.backup_files().len(), 1);
+        assert!(target.join("backups").is_dir());
+
+        // 非空目录不允许
+        let other = dir.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("x.txt"), b"x").unwrap();
+        assert!(store.set_data_dir(other.to_string_lossy().as_ref()).is_err());
+        // 相对路径不允许
+        assert!(store.set_data_dir("relative/path").is_err());
+
+        // 恢复默认目录
+        let saved = store.set_data_dir("").unwrap();
+        assert_eq!(saved.data_dir, "");
+        assert_eq!(store.data_dir, store.root_dir);
+        assert_eq!(store.backup_files().len(), 1);
+
+        let usage = store.data_usage();
+        assert_eq!(usage.backup_count, 1);
+        assert!(usage.backups_bytes > 0);
+        assert!(usage.settings_bytes > 0);
+    }
+}

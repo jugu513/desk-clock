@@ -1,0 +1,100 @@
+# 桌面时钟
+
+放在桌面上的时钟挂件，带计时器和番茄钟。Windows 绿色 exe，双击直接用，不用安装。不联网也能用。
+
+![桌面时钟挂件](docs/screenshots/clock.png)
+
+![计时器](docs/screenshots/timer.png) ![番茄钟](docs/screenshots/pomodoro.png)
+
+![设置](docs/screenshots/settings.png)
+
+## 下载
+
+| 版本 | 文件 | 怎么用 |
+|---|---|---|
+| 最新版 | [DeskClock_0.1.0_win64_portable.zip](https://github.com/jugu513/desk-clock/releases/latest/download/DeskClock_0.1.0_win64_portable.zip) | 解压，双击 `DeskClock.exe` |
+
+也可以到 [Releases](https://github.com/jugu513/desk-clock/releases) 页面下载，`SHA256SUMS.txt` 里有校验值。
+
+系统要求：Windows 10 / 11。Win11 自带 WebView2，Win10 多数已有；缺失时会提示安装。
+
+## 功能
+
+- 桌面时钟挂件：无边框、透明、置顶、可拖动，记住位置和宽度，多屏与高 DPI 下不跑偏
+- 时间 24 / 12 小时，可显示秒、日期、星期、农历；三种样式（卡片 / 简洁数字 / 极简），七种配色（暖纸、米白、暖黄、浅粉、雾蓝、薄荷、深色），透明度、字号可调
+- 计时器：时 / 分 / 秒设定，1 / 3 / 5 / 10 / 25 分钟预设，开始 / 暂停 / 继续 / 重置，结束弹系统通知并响提示音
+- 番茄钟：默认工作 25 分钟、休息 5 分钟、4 轮，时长和轮数可在设置里改；工作与休息自动切换，切换时通知加提示音，显示当前轮次与剩余时间
+- 托盘菜单和全局热键：显示 / 隐藏挂件、切换模式、开始 / 暂停、设置、退出
+- 开机自启、每日自动备份（保留最近 10 份）、导出 / 导入 zip、数据目录可改、占用统计、清理 WebView 缓存
+- 关于页：版本、更新日志、检查更新、收款码、其他作品
+
+## 怎么用
+
+1. 解压后双击 `DeskClock.exe`，桌面上出现时钟挂件。鼠标移上去，右上角出现小按钮：时钟、计时器、番茄钟、设置、隐藏。
+2. 拖动挂件任意空白处可以换位置；拖边缘可以改宽度。位置会自动记住。
+3. 切到计时器：点预设或填时 / 分 / 秒后点「设定」，再点「开始」。
+4. 切到番茄钟：点「开始」进入工作，结束后自动切到休息，休息结束自动进下一轮；「跳过」直接进下一阶段，「重置」回到第 1 轮。
+5. 托盘图标右键：显示 / 隐藏挂件、切换模式、开始 / 暂停、设置、退出。左键单击切换显示 / 隐藏。
+6. 默认热键：`Ctrl+Alt+T` 显示 / 隐藏挂件，`Ctrl+Alt+P` 开始 / 暂停番茄钟。可在 设置 → 通用 里改。
+7. 设置 → 外观 可以改样式、配色、透明度、字号、24 / 12 小时制、是否显示秒 / 日期 / 星期 / 农历；设置 → 计时 可以改番茄钟时长、轮数、通知和提示音。
+
+## 数据在哪里
+
+默认在 `C:\Users\<用户名>\AppData\Roaming\桌面时钟\`：
+
+```text
+桌面时钟\
+  settings.json     所有设置、挂件位置
+  backups\          每日自动备份 zip，保留最近 10 份
+  logs\             启动日志
+```
+
+- 数据只在本机，不上传，断网可用。只有关于页点「检查更新」会请求 GitHub Releases API，失败不影响使用。
+- 设置里可以改数据文件夹；把文件夹放进网盘就是同步。
+- 设置 → 数据 可以立即备份、清理旧备份、清理 WebView 缓存、导出全部、导入 zip、看各目录占用。
+- 卸载：设置 → 数据 → 卸载桌面时钟，会删除快捷方式和程序本体，再询问是否删除数据。
+
+## 常见问题
+
+见 [docs/FAQ.md](docs/FAQ.md)。
+
+## 求打赏
+
+如果它帮到你，可以请我喝杯奶茶。
+
+<img src="assets/support-wechat.png" alt="微信收款码" width="220"> <img src="assets/support-alipay.jpg" alt="支付宝收款码" width="220">
+
+## 其他作品
+
+- [便签贴](https://github.com/jugu513/desk-notes)：桌面便签，Markdown 文件存储
+- [桌面日程](https://github.com/jugu513/desk-calendar)：桌面日历挂件，支持 ICS
+- [桌面整理](https://github.com/jugu513/desk-tidy)：桌面分区与归档，可撤销
+- [快捷启动](https://github.com/jugu513/desk-launch)：热键唤起，搜应用和文件
+- [北风](https://github.com/jugu513/beifeng-reader)：离线阅读器
+- [微信读书个人版](https://github.com/jugu513/weread-personal)：微信读书桌面端
+
+## 开发
+
+```text
+src/                前端（Vite + TypeScript），挂件与设置窗口
+src-tauri/          Rust（Tauri 2）：计时引擎、存储、窗口、托盘、热键、快捷方式
+docs/FAQ.md         常见问题
+dev/check.mjs       自检
+dev/ui-test.mjs     浏览器 mock 交互测试
+dev/package.py      打便携 zip
+dev/make_icons.py   生成图标
+```
+
+```bash
+npm install
+npm run build
+node dev/check.mjs
+node dev/ui-test.mjs
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+浏览器里预览界面（mock 数据，不写盘）：`npm run dev` 后打开 `http://localhost:1420/?view=widget`，设置页是 `http://localhost:1420/?view=settings`。
+
+## 许可
+
+MIT
