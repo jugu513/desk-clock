@@ -18,6 +18,26 @@ export interface Countdown {
   date: string;
 }
 
+export interface AiSettings {
+  enabled: boolean;
+  mode: "fast" | "standard" | "precise";
+  base_url: string;
+  model: string;
+  api_key: string;
+}
+
+export interface AiPlan {
+  mode: string;
+  plan: string;
+  review: string;
+  authorized: boolean;
+  rounds: number;
+}
+
+export interface AiApplyResult {
+  messages: string[];
+}
+
 export interface Settings {
   version: number;
   theme: "light" | "dark" | "system";
@@ -53,6 +73,7 @@ export interface Settings {
   last_backup: string | null;
   widget_window: WindowState | null;
   mode: "clock" | "timer" | "pomodoro";
+  ai: AiSettings;
 }
 
 export interface TimerSnapshot {

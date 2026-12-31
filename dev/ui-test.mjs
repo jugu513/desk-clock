@@ -271,7 +271,7 @@ try {
   attach(settings, "settings");
   await settings.goto(`${BASE}/?view=settings`);
   await settings.waitForSelector(".panel");
-  check((await settings.locator(".nav-item").count()) === 5, "设置页五个页签");
+  check((await settings.locator(".nav-item").count()) === 6, "设置页六个页签");
   check(await settings.locator("#set-autostart").isChecked(), "开机自启默认开启");
   check((await settings.locator("#hk-toggle").inputValue()) === "Ctrl+Alt+T", "默认显示/隐藏热键");
   check((await settings.locator("#hk-pomodoro").inputValue()) === "Ctrl+Alt+P", "默认番茄钟热键");
@@ -451,6 +451,30 @@ try {
   await settings.locator("#set-quiet-end").fill("08:00");
   await settings.locator("#set-quiet-end").press("Tab");
   await settings.waitForTimeout(220);
+
+  // AI 智能增强
+  await settings.click('.nav-item[data-tab="ai"]');
+  await settings.waitForSelector("#save-ai");
+  await settings.click('[data-ai-mode="precise"]');
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(280);
+  check((await readMock(settings)).settings.ai.mode === "precise", "AI 智能增强切到精准模式并保存");
+  await settings.click('[data-ai-mode="standard"]');
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(280);
+  check((await readMock(settings)).settings.ai.mode === "standard", "AI 智能增强切回标准模式");
+  await settings.fill(".ai-input", "设置一个 25 分钟计时器");
+  await settings.click("#ai-plan-btn");
+  await settings.waitForSelector("#ai-plan-box:not(.hidden)");
+  await settings.waitForTimeout(220);
+  const aiPlanText = (await settings.locator(".ai-plan").textContent()) || "";
+  check(aiPlanText.includes("timer"), `AI 智能增强生成 DSL 计划（${aiPlanText}）`);
+  check(((await settings.locator(".ai-review").textContent()) || "").includes("已授权"), "AI 智能增强复核授权显示");
+  await settings.click(".ai-confirm");
+  await settings.waitForTimeout(320);
+  const aiSaved = (await readMock(settings)).settings;
+  check(aiSaved.timer_h === 0 && aiSaved.timer_m === 25 && aiSaved.timer_s === 0, "AI 智能增强确认执行写入计时器默认时长");
+  check(((await settings.locator(".ai-result").textContent()) || "").includes("计时器已设为 25 分钟"), "AI 智能增强执行结果提示");
 
   // 数据
   await settings.click('.nav-item[data-tab="data"]');

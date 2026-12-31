@@ -243,6 +243,24 @@ impl Store {
         s.countdown.date = normalize_date(&s.countdown.date);
         s.backup_keep = s.backup_keep.clamp(1, 100);
         s.mode = valid_mode(&s.mode);
+        s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
+        s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
+        if !s.ai.base_url.is_empty()
+            && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
+        {
+            return Err("AI 接口地址要以 http:// 或 https:// 开头".into());
+        }
+        if s.ai.base_url.chars().count() > 300 {
+            return Err("AI 接口地址太长".into());
+        }
+        s.ai.model = s.ai.model.trim().to_string();
+        if s.ai.model.chars().count() > 60 {
+            return Err("AI 模型名太长，最多 60 个字符".into());
+        }
+        s.ai.api_key = s.ai.api_key.trim().to_string();
+        if s.ai.api_key.chars().count() > 200 {
+            return Err("AI 密钥太长".into());
+        }
         for hk in [&mut s.hotkey_toggle, &mut s.hotkey_pomodoro] {
             *hk = hk.trim().to_string();
             if hk.is_empty() {
@@ -334,7 +352,10 @@ impl Store {
 
     fn write_settings_zip<W: Write + std::io::Seek>(&self, zw: &mut zip::ZipWriter<W>, kind: &str) -> Result<(), String> {
         Self::zip_add_manifest(zw, kind)?;
-        let settings = serde_json::to_vec_pretty(&self.settings).map_err(|e| format!("序列化失败: {e}"))?;
+        // 备份和导出都不带 AI 密钥
+        let mut masked = self.settings.clone();
+        masked.ai.api_key.clear();
+        let settings = serde_json::to_vec_pretty(&masked).map_err(|e| format!("序列化失败: {e}"))?;
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         zw.start_file("settings.json", opts).map_err(|e| format!("打包失败: {e}"))?;
@@ -458,7 +479,11 @@ impl Store {
         let Some(raw) = raw else {
             return Err("压缩包里没有 settings.json，不是桌面时钟导出的文件".into());
         };
-        let imported: Settings = serde_json::from_str(&raw).map_err(|_| "settings.json 格式不对".to_string())?;
+        let mut imported: Settings = serde_json::from_str(&raw).map_err(|_| "settings.json 格式不对".to_string())?;
+        // 备份里不带密钥，导入时保留本机已有的密钥
+        if imported.ai.api_key.trim().is_empty() {
+            imported.ai.api_key = self.settings.ai.api_key.clone();
+        }
         self.update_settings(imported)?;
         Ok(ImportResult { imported: 1, skipped: 0 })
     }
@@ -714,5 +739,62 @@ mod tests {
         assert_eq!(usage.backup_count, 1);
         assert!(usage.backups_bytes > 0);
         assert!(usage.settings_bytes > 0);
+    }
+
+    #[test]
+    fn ai_settings_sanitized_and_backup_without_key() {
+        let (dir, mut store) = new_store();
+        let mut s = store.settings.clone();
+        s.ai.enabled = false;
+        s.ai.mode = "weird".into();
+        s.ai.base_url = " https://example.com/v1/ ".into();
+        s.ai.model = " custom ".into();
+        s.ai.api_key = " sk-secret ".into();
+        let saved = store.update_settings(s).unwrap();
+        assert!(!saved.ai.enabled);
+        assert_eq!(saved.ai.mode, "standard");
+        assert_eq!(saved.ai.base_url, "https://example.com/v1");
+        assert_eq!(saved.ai.model, "custom");
+        assert_eq!(saved.ai.api_key, "sk-secret");
+
+        let mut bad = store.settings.clone();
+        bad.ai.base_url = "ftp://example.com".into();
+        assert!(store.update_settings(bad).is_err());
+        let mut long = store.settings.clone();
+        long.ai.model = "x".repeat(61);
+        assert!(store.update_settings(long).is_err());
+        let mut long_key = store.settings.clone();
+        long_key.ai.api_key = "k".repeat(201);
+        assert!(store.update_settings(long_key).is_err());
+
+        let mut precise = store.settings.clone();
+        precise.ai.mode = "precise".into();
+        store.update_settings(precise).unwrap();
+        assert_eq!(store.settings.ai.mode, "precise");
+
+        // 备份和导出都不带 api_key
+        let backup = store.create_backup().unwrap();
+        let export = dir.path().join("export.zip");
+        store.export_zip(&export).unwrap();
+        for path in [backup, export] {
+            let file = fs::File::open(&path).unwrap();
+            let mut archive = zip::ZipArchive::new(file).unwrap();
+            let mut raw = String::new();
+            let mut f = archive.by_name("settings.json").unwrap();
+            f.read_to_string(&mut raw).unwrap();
+            assert!(!raw.contains("sk-secret"));
+            let parsed: Settings = serde_json::from_str(&raw).unwrap();
+            assert_eq!(parsed.ai.mode, "precise");
+            assert!(parsed.ai.api_key.is_empty());
+        }
+
+        // 导入备份保留本机密钥与 ai.mode
+        let dir2 = tempdir().unwrap();
+        let mut store2 = Store::load_at(dir2.path().to_path_buf(), Some(dir2.path().to_path_buf()));
+        store2.settings.ai.api_key = "sk-local".into();
+        store2.save_settings_file().unwrap();
+        store2.import_path(&dir.path().join("export.zip")).unwrap();
+        assert_eq!(store2.settings.ai.api_key, "sk-local");
+        assert_eq!(store2.settings.ai.mode, "precise");
     }
 }

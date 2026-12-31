@@ -54,6 +54,8 @@ export const api = {
   exportAll: () => call<string>("export_all"),
   importPath: (path: string) => call<T.ImportResult>("import_path", { path }),
   openUrl: (url: string) => call<void>("open_url", { url }),
+  aiPlanClock: (instruction: string) => call<T.AiPlan>("ai_plan_clock", { instruction }),
+  aiApplyClock: (plan: string) => call<T.AiApplyResult>("ai_apply_clock", { plan }),
   quitApp: () => call<void>("quit_app"),
   uninstallApp: (deleteData: boolean) => call<void>("uninstall_app", { deleteData }),
   async pickImportPath(): Promise<string | null> {

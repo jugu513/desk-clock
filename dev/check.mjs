@@ -45,6 +45,8 @@ const files = [
   "src/quiet.ts",
   "src/extra.ts",
   "src-tauri/src/lib.rs",
+  "src-tauri/src/ai.rs",
+  "src-tauri/src/dsl.rs",
   "src-tauri/src/timer.rs",
   "src-tauri/src/store.rs",
   "src-tauri/src/stats.rs",
@@ -106,8 +108,14 @@ for (const f of ["README.md", "README.en.md", "docs/FAQ.md"]) {
   check(!/程序副本|备份程序本体|LOCALAPPDATA.*Programs|Programs\\桌面时钟|Programs\/桌面时钟|copy of the program/i.test(t), `${f} 不提程序副本`);
 }
 
-// 不提 AI
-check(!/AI 对话|内置模型|星火|人工智能/.test(readme), "README 不写 AI 功能");
+// AI 智能增强：内置星火免费模型，纯文本；文档写明用法与限制
+check(readme.includes("AI 智能增强") && readme.includes("星火"), "README 写明 AI 智能增强");
+check(readmeEn.includes("AI 智能增强"), "README.en 写明 AI 智能增强");
+check(read("docs/FAQ.md").includes("AI 智能增强"), "FAQ 有 AI 智能增强说明");
+const aiRs = read("src-tauri/src/ai.rs");
+check(aiRs.includes("https://spark-api-open.xf-yun.com/v1"), "AI 智能增强内置接口是星火");
+check(aiRs.includes("BUILTIN_KEY_BYTES"), "AI 智能增强内置密钥存在");
+check(read("src-tauri/src/dsl.rs").includes("parse_plan"), "dsl.rs 有 parse_plan");
 
 // 新功能文档同步
 check(readme.includes("session.json") && readme.includes("stats.json"), "README 写了 session.json 与 stats.json");

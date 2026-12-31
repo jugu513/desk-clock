@@ -74,6 +74,22 @@ function defaultSettings(): T.Settings {
     last_backup: null,
     widget_window: null,
     mode: "clock",
+    ai: { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" },
+  };
+}
+
+function normalizeAiMode(m: any): T.AiSettings["mode"] {
+  return m === "fast" || m === "precise" ? m : "standard";
+}
+
+function normalizeAi(raw: any): T.AiSettings {
+  const a = raw && typeof raw === "object" ? raw : {};
+  return {
+    enabled: a.enabled !== false,
+    mode: normalizeAiMode(a.mode),
+    base_url: String(a.base_url || "").trim().replace(/\/+$/, ""),
+    model: String(a.model || "").trim(),
+    api_key: String(a.api_key || "").trim(),
   };
 }
 
@@ -82,8 +98,10 @@ function load(): MockStore {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<MockStore>;
+      const merged = { ...defaultSettings(), ...(parsed.settings || {}) };
+      merged.ai = normalizeAi(parsed.settings?.ai);
       return {
-        settings: { ...defaultSettings(), ...(parsed.settings || {}) },
+        settings: merged,
         visible: parsed.visible !== false,
         stats: parsed.stats && parsed.stats.days ? parsed.stats : { days: {} },
       };
@@ -316,6 +334,138 @@ function mockOpen(url: string, name: string, features: string): void {
   window.open(url, name, features);
 }
 
+// ---------- 模拟 AI 智能增强 ----------
+const AI_CITY_TZ: Record<string, string> = {
+  东京: "Asia/Tokyo",
+  纽约: "America/New_York",
+  伦敦: "Europe/London",
+  巴黎: "Europe/Paris",
+  洛杉矶: "America/Los_Angeles",
+  旧金山: "America/Los_Angeles",
+  芝加哥: "America/Chicago",
+  多伦多: "America/Toronto",
+  悉尼: "Australia/Sydney",
+  首尔: "Asia/Seoul",
+  新加坡: "Asia/Singapore",
+  香港: "Asia/Hong_Kong",
+  上海: "Asia/Shanghai",
+  北京: "Asia/Shanghai",
+  迪拜: "Asia/Dubai",
+  柏林: "Europe/Berlin",
+  莫斯科: "Europe/Moscow",
+  奥克兰: "Pacific/Auckland",
+  圣保罗: "America/Sao_Paulo",
+};
+
+function mockDurationFromText(text: string): string {
+  const h = /(\d+)\s*(?:个)?\s*(?:小时|钟头|h)/i.exec(text);
+  const m = /(\d+)\s*(?:个)?\s*(?:分钟|分|m)(?![a-z])/i.exec(text);
+  const s = /(\d+)\s*(?:秒|s)(?![a-z])/i.exec(text);
+  const parts: string[] = [];
+  if (h) parts.push(`${h[1]}h`);
+  if (m) parts.push(`${m[1]}m`);
+  if (s) parts.push(`${s[1]}s`);
+  return parts.length ? parts.join("") : "25m";
+}
+
+function mockAiPlan(instruction: string, ai: T.AiSettings): T.AiPlan {
+  const text = instruction.trim();
+  const mode = normalizeAiMode(ai.mode);
+  let plan = "timer 25m";
+  if (/番茄|专注/.test(text)) {
+    const taskMatch = /任务[：:是为]?\s*([^\s，。,；;]+)/.exec(text);
+    const task = (taskMatch ? taskMatch[1] : "专注").slice(0, 40);
+    const lines = [`pomodoro work=25 break=5 rounds=4 task="${task}"`];
+    if (/开始|启动/.test(text)) {
+      lines.unshift("mode pomodoro");
+      lines.push("pomodoro_start");
+    }
+    plan = lines.join("\n");
+  } else if (/清空.*世界时钟|清除.*世界时钟/.test(text)) {
+    plan = "world_clear";
+  } else if (/世界时钟|时区/.test(text) || Object.keys(AI_CITY_TZ).some((c) => text.includes(c))) {
+    const cities = Object.keys(AI_CITY_TZ).filter((c) => text.includes(c));
+    const picked = cities.length ? cities : ["东京"];
+    plan = picked.map((c) => `world_add "${c}" tz="${AI_CITY_TZ[c]}"`).join("\n");
+  } else if (/倒数|倒数日|还有几天|还有多少天/.test(text)) {
+    const dateMatch = /(\d{4}-\d{1,2}-\d{1,2})/.exec(text);
+    const date = dateMatch ? dateMatch[1] : "2027-02-06";
+    const label = text.includes("春节") ? "春节" : text.includes("元旦") ? "元旦" : "目标日";
+    plan = `countdown "${label}" date="${date}"`;
+  } else if (/计时|定时|分钟|小时|秒/.test(text)) {
+    plan = `timer ${mockDurationFromText(text)}`;
+  } else {
+    plan = "timer 25m";
+  }
+  const review =
+    mode === "fast"
+      ? "快速模式：直接生成，未做复核"
+      : mode === "precise"
+        ? "精准模式：多轮复核通过，计划符合需求，操作和参数完整。"
+        : "标准模式：复核通过，计划符合需求，操作和参数完整。";
+  const rounds = mode === "fast" ? 1 : mode === "precise" ? 3 : 2;
+  return { mode, plan, review, authorized: true, rounds };
+}
+
+function dslTokens(line: string): string[] {
+  const tokens: string[] = [];
+  let cur = "";
+  let started = false;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (!quoted && /\s/.test(ch)) {
+      if (started) {
+        tokens.push(cur);
+        cur = "";
+        started = false;
+      }
+      continue;
+    }
+    started = true;
+    if (ch === '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (quoted && ch === "\\" && i + 1 < line.length) {
+      const nxt = line[++i];
+      cur += nxt === "n" ? "\n" : nxt === "t" ? "\t" : nxt;
+      continue;
+    }
+    cur += ch;
+  }
+  if (started) tokens.push(cur);
+  return tokens;
+}
+
+function mockParseDuration(raw: string): number {
+  let total = 0;
+  let matched = false;
+  const re = /(\d+)([hms])/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw))) {
+    matched = true;
+    const n = Number(m[1]);
+    const unit = m[2].toLowerCase();
+    total += n * (unit === "h" ? 3600 : unit === "m" ? 60 : 1);
+  }
+  if (!matched || total <= 0 || total > 23 * 3600 + 59 * 60 + 59) {
+    throw new Error("时间格式不对，例如 25m、90s、1h30m");
+  }
+  return total;
+}
+
+function mockHumanDuration(secs: number): string {
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const parts: string[] = [];
+  if (h) parts.push(`${h} 小时`);
+  if (m) parts.push(`${m} 分钟`);
+  if (s) parts.push(`${s} 秒`);
+  return parts.length ? parts.join(" ") : "0 秒";
+}
+
 export async function mockInvoke(cmd: string, args: Record<string, any>): Promise<any> {
   const s = load();
   const e = eng();
@@ -347,6 +497,11 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         label: String(next.countdown?.label || "").trim(),
         date: String(next.countdown?.date || "").trim(),
       };
+      next.ai = normalizeAi(args.settings?.ai ?? old.ai);
+      if (next.ai.base_url && !/^https?:\/\//.test(next.ai.base_url)) throw new Error("AI 接口地址要以 http:// 或 https:// 开头");
+      if (next.ai.base_url.length > 300) throw new Error("AI 接口地址太长");
+      if (next.ai.model.length > 60) throw new Error("AI 模型名太长，最多 60 个字符");
+      if (next.ai.api_key.length > 200) throw new Error("AI 密钥太长");
       s.settings = next;
       save(s);
       applySettings(s.settings);
@@ -568,6 +723,215 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "open_url":
       window.open(args.url, "_blank", "noopener");
       return null;
+    case "ai_plan_clock": {
+      const instruction = String(args.instruction || "").trim();
+      if (!instruction) throw new Error("请输入指令");
+      if (instruction.length > 500) throw new Error("指令太长，最多 500 个字");
+      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      return mockAiPlan(instruction, s.settings.ai);
+    }
+    case "ai_apply_clock": {
+      const lines = String(args.plan || "")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#"));
+      if (!lines.length) throw new Error("计划里没有可执行的操作");
+      const messages: string[] = [];
+      let settingsChanged = false;
+      for (const line of lines) {
+        const toks = dslTokens(line);
+        const op = toks.shift() || "";
+        const pos: string[] = [];
+        const kv: Record<string, string> = {};
+        for (const t of toks) {
+          const eq = t.indexOf("=");
+          if (eq > 0) kv[t.slice(0, eq)] = t.slice(eq + 1);
+          else pos.push(t);
+        }
+        switch (op) {
+          case "mode": {
+            const mode = pos[0] === "timer" || pos[0] === "pomodoro" ? pos[0] : "clock";
+            e.mode = mode;
+            s.settings.mode = mode;
+            settingsChanged = true;
+            messages.push(`已切换到${mode === "timer" ? "计时器" : mode === "pomodoro" ? "番茄钟" : "时钟"}模式`);
+            break;
+          }
+          case "timer": {
+            const secs = mockParseDuration(pos[0] || "");
+            e.timer_total_ms = secs * 1000;
+            e.timer_remaining_ms = secs * 1000;
+            e.timer_running = false;
+            e.timer_started = false;
+            e.timer_end_ms = null;
+            s.settings.timer_h = Math.floor(secs / 3600);
+            s.settings.timer_m = Math.floor((secs % 3600) / 60);
+            s.settings.timer_s = secs % 60;
+            settingsChanged = true;
+            messages.push(`计时器已设为 ${mockHumanDuration(secs)}`);
+            break;
+          }
+          case "timer_start": {
+            if (!e.timer_running) {
+              if (e.timer_remaining_ms === 0) e.timer_remaining_ms = e.timer_total_ms;
+              if (e.timer_remaining_ms > 0) {
+                e.timer_running = true;
+                e.timer_started = true;
+                e.timer_end_ms = Date.now() + e.timer_remaining_ms;
+              }
+            }
+            messages.push("计时器已开始");
+            break;
+          }
+          case "timer_pause": {
+            if (e.timer_running) {
+              e.timer_remaining_ms = currentTimerRemaining(e, Date.now());
+              e.timer_running = false;
+              e.timer_end_ms = null;
+            }
+            messages.push("计时器已暂停");
+            break;
+          }
+          case "timer_reset": {
+            e.timer_running = false;
+            e.timer_started = false;
+            e.timer_end_ms = null;
+            e.timer_remaining_ms = e.timer_total_ms;
+            messages.push("计时器已重置");
+            break;
+          }
+          case "pomodoro": {
+            if (kv.work !== undefined) s.settings.pomodoro_work_min = Math.min(180, Math.max(1, Number(kv.work) || 25));
+            if (kv.break !== undefined) s.settings.pomodoro_break_min = Math.min(60, Math.max(1, Number(kv.break) || 5));
+            if (kv.rounds !== undefined) s.settings.pomodoro_rounds = Math.min(12, Math.max(1, Number(kv.rounds) || 4));
+            if (kv.task !== undefined) s.settings.pomo_task = kv.task.trim().slice(0, 40);
+            applySettings(s.settings);
+            settingsChanged = true;
+            messages.push("番茄钟参数已更新");
+            break;
+          }
+          case "pomodoro_start": {
+            if (!e.pomo_running) {
+              if (e.pomo_remaining_ms === 0) e.pomo_remaining_ms = e.pomo_phase === "break" ? e.pomo_break_ms : e.pomo_work_ms;
+              e.pomo_running = true;
+              e.pomo_started = true;
+              e.pomo_done = false;
+              e.pomo_end_ms = Date.now() + e.pomo_remaining_ms;
+            }
+            messages.push("番茄钟已开始");
+            break;
+          }
+          case "pomodoro_pause": {
+            if (e.pomo_running) {
+              e.pomo_remaining_ms = currentPomoRemaining(e, Date.now());
+              e.pomo_running = false;
+              e.pomo_end_ms = null;
+            }
+            messages.push("番茄钟已暂停");
+            break;
+          }
+          case "pomodoro_reset": {
+            e.pomo_running = false;
+            e.pomo_started = false;
+            e.pomo_end_ms = null;
+            e.pomo_round = 1;
+            e.pomo_phase = "work";
+            e.pomo_remaining_ms = e.pomo_work_ms;
+            e.pomo_done = false;
+            messages.push("番茄钟已重置");
+            break;
+          }
+          case "pomodoro_skip": {
+            const now = Date.now();
+            if (e.pomo_phase === "work") {
+              e.pomo_phase = "break";
+              e.pomo_remaining_ms = e.pomo_break_ms;
+            } else if (e.pomo_round >= e.pomo_rounds) {
+              e.pomo_running = false;
+              e.pomo_end_ms = null;
+              e.pomo_round = 1;
+              e.pomo_phase = "work";
+              e.pomo_remaining_ms = e.pomo_work_ms;
+              e.pomo_started = false;
+              e.pomo_done = false;
+            } else {
+              e.pomo_round += 1;
+              e.pomo_phase = "work";
+              e.pomo_remaining_ms = e.pomo_work_ms;
+            }
+            if (e.pomo_phase === "break" || e.pomo_round > 1) {
+              e.pomo_done = false;
+              e.pomo_started = false;
+              if (e.pomo_running) {
+                e.pomo_started = true;
+                e.pomo_end_ms = now + e.pomo_remaining_ms;
+              }
+            }
+            messages.push("番茄钟已跳到下一阶段");
+            break;
+          }
+          case "world_add": {
+            const label = (pos[0] || "").trim().slice(0, 24);
+            const tz = (kv.tz || "").trim();
+            if (!label || !tz) throw new Error("world_add 参数不完整");
+            const idx = s.settings.world_clocks.findIndex(
+              (w) => w.label === label || w.tz.toLowerCase() === tz.toLowerCase(),
+            );
+            if (idx >= 0) {
+              s.settings.world_clocks[idx] = { label, tz };
+            } else {
+              if (s.settings.world_clocks.length >= 8) throw new Error("最多 8 个世界时钟");
+              s.settings.world_clocks.push({ label, tz });
+            }
+            settingsChanged = true;
+            messages.push(`已添加世界时钟：${label}（${tz}）`);
+            break;
+          }
+          case "world_remove": {
+            const key = (pos[0] || "").trim();
+            const before = s.settings.world_clocks.length;
+            s.settings.world_clocks = s.settings.world_clocks.filter(
+              (w) => w.label !== key && w.tz.toLowerCase() !== key.toLowerCase(),
+            );
+            if (s.settings.world_clocks.length === before) throw new Error(`找不到世界时钟：${key}`);
+            settingsChanged = true;
+            messages.push(`已移除世界时钟：${key}`);
+            break;
+          }
+          case "world_clear": {
+            s.settings.world_clocks = [];
+            settingsChanged = true;
+            messages.push("世界时钟已清空");
+            break;
+          }
+          case "countdown": {
+            const label = (pos[0] || "").trim().slice(0, 24);
+            const dm = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec((kv.date || "").trim());
+            if (!label || !dm) throw new Error("countdown 参数不完整或日期格式不对");
+            const date = `${dm[1]}-${String(Number(dm[2])).padStart(2, "0")}-${String(Number(dm[3])).padStart(2, "0")}`;
+            s.settings.countdown = { enabled: true, label, date };
+            settingsChanged = true;
+            messages.push(`倒数日已设为：${label}（${date}）`);
+            break;
+          }
+          case "countdown_off": {
+            s.settings.countdown = { ...s.settings.countdown, enabled: false };
+            settingsChanged = true;
+            messages.push("倒数日已关闭");
+            break;
+          }
+          default:
+            throw new Error(`不认识的操作：${op}`);
+        }
+      }
+      if (settingsChanged) {
+        save(s);
+        applySettings(s.settings);
+        emit("settings-changed", s.settings);
+      }
+      pushState();
+      return { messages } satisfies T.AiApplyResult;
+    }
     case "quit_app":
     case "uninstall_app":
       return null;

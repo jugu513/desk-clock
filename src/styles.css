@@ -149,6 +149,26 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 .bar-fill { width: 100%; background: var(--accent); border-radius: 6px 6px 0 0; min-height: 2px; transition: height .2s; }
 .bar-val { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .bar-label { font-size: 11px; color: var(--muted); }
+.ai-samples { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.ai-input-row { display: flex; gap: 8px; align-items: flex-end; margin-bottom: 12px; }
+.ai-input {
+  flex: 1; min-height: 64px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel); color: var(--text); outline: none; resize: vertical; line-height: 1.5;
+}
+.ai-input:focus { border-color: var(--accent); }
+.ai-plan-box { border-top: 1px dashed var(--border); padding-top: 12px; }
+.ai-label { color: var(--muted); font-size: 12.5px; margin-bottom: 6px; }
+.ai-plan {
+  margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: var(--panel-2);
+  border: 1px solid var(--border); font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 12.5px; white-space: pre-wrap; word-break: break-word; min-height: 20px;
+}
+.ai-review { display: flex; gap: 8px; align-items: baseline; font-size: 13px; color: var(--muted); }
+.ai-review b { flex: none; font-size: 12.5px; padding: 1px 8px; border-radius: 10px; }
+.ai-review b.ok { background: var(--accent-soft); color: var(--accent); }
+.ai-review b.warn { background: var(--danger-soft); color: var(--danger); }
+.ai-result { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text); }
+.ai-result:empty { display: none; }
 
 /* ---------- 弹窗 / toast ---------- */
 .modal-mask {

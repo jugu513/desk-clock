@@ -60,8 +60,60 @@ fn default_backup_keep() -> u32 {
 fn default_mode() -> String {
     "clock".into()
 }
+fn default_ai_mode() -> String {
+    "standard".into()
+}
 fn default_scale() -> f64 {
     1.0
+}
+
+/// AI 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_ai_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: default_ai_mode(),
+            base_url: String::new(),
+            model: String::new(),
+            api_key: String::new(),
+        }
+    }
+}
+
+/// AI 智能增强生成的计划：模式、DSL、复核说明、是否授权、实际调用轮数
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiPlan {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub plan: String,
+    #[serde(default)]
+    pub review: String,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub rounds: u32,
+}
+
+/// AI 智能增强确认执行后的结果消息
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiApplyResult {
+    #[serde(default)]
+    pub messages: Vec<String>,
 }
 fn default_volume() -> u32 {
     DEFAULT_VOLUME
@@ -185,6 +237,8 @@ pub struct Settings {
     pub widget_window: Option<WindowState>,
     #[serde(default = "default_mode")]
     pub mode: String,
+    #[serde(default)]
+    pub ai: AiSettings,
 }
 
 impl Default for Settings {
@@ -224,6 +278,7 @@ impl Default for Settings {
             last_backup: None,
             widget_window: None,
             mode: default_mode(),
+            ai: AiSettings::default(),
         }
     }
 }
@@ -438,5 +493,10 @@ mod tests {
         assert!(s.world_clocks.is_empty());
         assert!(!s.countdown.enabled);
         assert_eq!(s.countdown.date, "");
+        assert!(s.ai.enabled);
+        assert_eq!(s.ai.mode, "standard");
+        assert!(s.ai.base_url.is_empty());
+        assert!(s.ai.model.is_empty());
+        assert!(s.ai.api_key.is_empty());
     }
 }

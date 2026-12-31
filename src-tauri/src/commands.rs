@@ -1,3 +1,4 @@
+use crate::dsl::ClockOp;
 use crate::install;
 use crate::models::*;
 use crate::paths;
@@ -682,6 +683,312 @@ pub fn uninstall_app(app: AppHandle, state: State<'_, AppState>, delete_data: bo
     state.quitting.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())
+}
+
+fn clock_ai_system_prompt(s: &Settings, snap: &TimerSnapshot) -> String {
+    let mode_name = match s.mode.as_str() {
+        "timer" => "计时器",
+        "pomodoro" => "番茄钟",
+        _ => "时钟",
+    };
+    let clocks = if s.world_clocks.is_empty() {
+        "（无）".to_string()
+    } else {
+        s.world_clocks
+            .iter()
+            .map(|w| format!("{}（{}）", w.label, w.tz))
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    let countdown = if s.countdown.enabled && !s.countdown.date.is_empty() {
+        format!("{}（{}）", s.countdown.label, s.countdown.date)
+    } else {
+        "未启用".to_string()
+    };
+    let task = if s.pomo_task.trim().is_empty() {
+        "（无）"
+    } else {
+        s.pomo_task.trim()
+    };
+    let timer_state = if snap.timer_running {
+        "计时中"
+    } else if snap.timer_started {
+        "已暂停"
+    } else {
+        "空闲"
+    };
+    let pomo_state = if snap.pomo_running {
+        "运行中"
+    } else if snap.pomo_started {
+        "已暂停"
+    } else if snap.pomo_done {
+        "已完成"
+    } else {
+        "空闲"
+    };
+    format!(
+        "你是桌面时钟的「AI 智能增强」指令规划助手。把用户的自然语言需求转换成下面的 DSL，每行一个操作，只输出 DSL，不要解释、不要 Markdown 围栏。\n\
+可用操作：\n\
+mode clock|timer|pomodoro — 切换挂件模式（时钟 / 计时器 / 番茄钟）\n\
+timer 25m — 设置计时器时长，支持 90s、25m、1h、1h30m、1h30m10s，范围 1 秒到 23:59:59\n\
+timer_start / timer_pause / timer_reset — 开始 / 暂停 / 重置计时器\n\
+pomodoro work=25 break=5 rounds=4 task=\"写周报\" — 设置番茄钟参数（work / break 为分钟 1-180，rounds 1-12，task 最多 40 字，字段都可省略）\n\
+pomodoro_start / pomodoro_pause / pomodoro_reset / pomodoro_skip — 控制番茄钟\n\
+world_add \"东京\" tz=\"Asia/Tokyo\" — 添加世界时钟（最多 8 个，同名或同 tz 会替换，时区用 IANA 名称）\n\
+world_remove \"东京\" — 按显示名或时区移除世界时钟\n\
+world_clear — 清空世界时钟\n\
+countdown \"春节\" date=\"2027-02-06\" — 设置倒数日并启用（日期 YYYY-MM-DD）\n\
+countdown_off — 关闭倒数日\n\
+参数带空格时用双引号包起来，# 开头是注释。\n\
+当前状态：\n\
+- 挂件模式：{mode_name}（{}）\n\
+- 计时器默认：{} 时 {} 分 {} 秒；当前快照：剩余 {} 秒，{}\n\
+- 番茄钟参数：工作 {} 分钟，休息 {} 分钟，{} 轮，当前任务：{}；当前快照：第 {} / {} 轮，{}，剩余 {} 秒，{}\n\
+- 世界时钟：{}\n\
+- 倒数日：{}\n\
+请只输出 DSL，每行一个操作，不要解释。",
+        s.mode,
+        s.timer_h,
+        s.timer_m,
+        s.timer_s,
+        snap.timer_remaining_ms / 1000,
+        timer_state,
+        s.pomodoro_work_min,
+        s.pomodoro_break_min,
+        s.pomodoro_rounds,
+        task,
+        snap.pomo_round,
+        snap.pomo_rounds,
+        if snap.pomo_phase == "break" { "休息" } else { "工作" },
+        snap.pomo_remaining_ms / 1000,
+        pomo_state,
+        clocks,
+        countdown
+    )
+}
+
+#[tauri::command]
+pub async fn ai_plan_clock(state: State<'_, AppState>, instruction: String) -> Result<AiPlan, String> {
+    let instruction = instruction.trim().to_string();
+    if instruction.is_empty() {
+        return Err("请输入指令".into());
+    }
+    if instruction.chars().count() > 500 {
+        return Err("指令太长，最多 500 个字".into());
+    }
+    let (ai, system) = {
+        let store = lock_store(&state)?;
+        let settings = store.settings.clone();
+        if !settings.ai.enabled {
+            return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        }
+        let snap = {
+            let eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
+            eng.snapshot(timer::now_ms())
+        };
+        (settings.ai.clone(), clock_ai_system_prompt(&settings, &snap))
+    };
+    tauri::async_runtime::spawn_blocking(move || crate::ai::run_plan(&ai, &system, &instruction))
+        .await
+        .map_err(|e| format!("AI 智能增强调用失败: {e}"))?
+}
+
+fn save_ai_settings(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    working: &mut Settings,
+) -> Result<Settings, String> {
+    let saved = {
+        let mut store = lock_store(state)?;
+        store.update_settings(working.clone())?
+    };
+    *working = saved.clone();
+    if let Ok(mut eng) = state.timer.lock() {
+        eng.apply_settings(&saved);
+    }
+    let _ = app.emit("settings-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn ai_apply_clock(app: AppHandle, state: State<'_, AppState>, plan: String) -> Result<AiApplyResult, String> {
+    let ops = crate::dsl::parse_plan(&plan)?;
+    if ops.is_empty() {
+        return Err("计划里没有可执行的操作".into());
+    }
+    let mut working = {
+        let store = lock_store(&state)?;
+        store.settings.clone()
+    };
+    let mut messages: Vec<String> = Vec::new();
+    let mut mode_changed = false;
+    let mut layout_changed = false;
+    for op in ops {
+        match op {
+            ClockOp::Mode(m) => {
+                let m = valid_mode(&m);
+                set_mode_internal(&app, &m)?;
+                working.mode = m.clone();
+                mode_changed = true;
+                let label = match m.as_str() {
+                    "timer" => "计时器",
+                    "pomodoro" => "番茄钟",
+                    _ => "时钟",
+                };
+                messages.push(format!("已切换到{label}模式"));
+            }
+            ClockOp::Timer { secs } => {
+                let h = secs / 3600;
+                let m = (secs % 3600) / 60;
+                let s = secs % 60;
+                {
+                    let mut eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
+                    eng.timer_set(h, m, s)?;
+                }
+                let saved = {
+                    let mut store = lock_store(&state)?;
+                    store.set_timer_defaults(h, m, s)?
+                };
+                working.timer_h = saved.timer_h;
+                working.timer_m = saved.timer_m;
+                working.timer_s = saved.timer_s;
+                let _ = app.emit("settings-changed", &saved);
+                messages.push(format!("计时器已设为 {}", crate::dsl::human_duration(secs)));
+            }
+            ClockOp::TimerStart => {
+                if let Ok(mut eng) = state.timer.lock() {
+                    eng.timer_start(timer::now_ms());
+                }
+                messages.push("计时器已开始".into());
+            }
+            ClockOp::TimerPause => {
+                if let Ok(mut eng) = state.timer.lock() {
+                    eng.timer_pause(timer::now_ms());
+                }
+                messages.push("计时器已暂停".into());
+            }
+            ClockOp::TimerReset => {
+                if let Ok(mut eng) = state.timer.lock() {
+                    eng.timer_reset();
+                }
+                messages.push("计时器已重置".into());
+            }
+            ClockOp::Pomodoro {
+                work,
+                brk,
+                rounds,
+                task,
+            } => {
+                let mut parts = Vec::new();
+                if let Some(w) = work {
+                    working.pomodoro_work_min = w;
+                    parts.push(format!("工作 {w} 分钟"));
+                }
+                if let Some(b) = brk {
+                    working.pomodoro_break_min = b;
+                    parts.push(format!("休息 {b} 分钟"));
+                }
+                if let Some(r) = rounds {
+                    working.pomodoro_rounds = r;
+                    parts.push(format!("{r} 轮"));
+                }
+                if let Some(t) = task {
+                    working.pomo_task = t;
+                }
+                let saved = save_ai_settings(&app, &state, &mut working)?;
+                if let Ok(mut eng) = state.timer.lock() {
+                    eng.set_pomo_task(&saved.pomo_task);
+                }
+                if parts.is_empty() {
+                    if saved.pomo_task.is_empty() {
+                        messages.push("番茄钟参数已更新".into());
+                    } else {
+                        messages.push(format!("番茄钟任务已设为：{}", saved.pomo_task));
+                    }
+                } else if saved.pomo_task.is_empty() {
+                    messages.push(format!("番茄钟已设为{}", parts.join("、")));
+                } else {
+                    messages.push(format!(
+                        "番茄钟已设为{}，任务：{}",
+                        parts.join("、"),
+                        saved.pomo_task
+                    ));
+                }
+            }
+            ClockOp::PomodoroStart => {
+                if let Ok(mut eng) = state.timer.lock() {
+                    eng.pomodoro_start(timer::now_ms());
+                }
+                messages.push("番茄钟已开始".into());
+            }
+            ClockOp::PomodoroPause => {
+                if let Ok(mut eng) = state.timer.lock() {
+                    eng.pomodoro_pause(timer::now_ms());
+                }
+                messages.push("番茄钟已暂停".into());
+            }
+            ClockOp::PomodoroReset => {
+                if let Ok(mut eng) = state.timer.lock() {
+                    eng.pomodoro_reset();
+                }
+                messages.push("番茄钟已重置".into());
+            }
+            ClockOp::PomodoroSkip => {
+                if let Ok(mut eng) = state.timer.lock() {
+                    eng.pomodoro_skip(timer::now_ms());
+                }
+                messages.push("番茄钟已跳到下一阶段".into());
+            }
+            ClockOp::WorldAdd { label, tz } => {
+                crate::dsl::apply_world_add(&mut working.world_clocks, &label, &tz)?;
+                let saved = save_ai_settings(&app, &state, &mut working)?;
+                let shown = saved
+                    .world_clocks
+                    .iter()
+                    .find(|w| w.tz.eq_ignore_ascii_case(&tz))
+                    .cloned()
+                    .unwrap_or(WorldClock { label, tz });
+                layout_changed = true;
+                messages.push(format!("已添加世界时钟：{}（{}）", shown.label, shown.tz));
+            }
+            ClockOp::WorldRemove { name } => {
+                crate::dsl::apply_world_remove(&mut working.world_clocks, &name)?;
+                save_ai_settings(&app, &state, &mut working)?;
+                layout_changed = true;
+                messages.push(format!("已移除世界时钟：{name}"));
+            }
+            ClockOp::WorldClear => {
+                working.world_clocks.clear();
+                save_ai_settings(&app, &state, &mut working)?;
+                layout_changed = true;
+                messages.push("世界时钟已清空".into());
+            }
+            ClockOp::Countdown { label, date } => {
+                crate::dsl::apply_countdown(&mut working.countdown, &label, &date)?;
+                let saved = save_ai_settings(&app, &state, &mut working)?;
+                layout_changed = true;
+                messages.push(format!(
+                    "倒数日已设为：{}（{}）",
+                    saved.countdown.label, saved.countdown.date
+                ));
+            }
+            ClockOp::CountdownOff => {
+                working.countdown.enabled = false;
+                save_ai_settings(&app, &state, &mut working)?;
+                layout_changed = true;
+                messages.push("倒数日已关闭".into());
+            }
+        }
+    }
+    if mode_changed || layout_changed {
+        let final_settings = {
+            let store = lock_store(&state)?;
+            store.settings.clone()
+        };
+        windows::apply_mode_height(&app, &final_settings.mode, &final_settings);
+    }
+    push_timer_state(&app, &state);
+    Ok(AiApplyResult { messages })
 }
 
 #[cfg(test)]

@@ -1,4 +1,6 @@
+mod ai;
 mod commands;
+mod dsl;
 mod install;
 mod models;
 mod paths;
@@ -125,6 +127,8 @@ pub fn run() {
             commands::export_all,
             commands::import_path,
             commands::open_url,
+            commands::ai_plan_clock,
+            commands::ai_apply_clock,
             commands::quit_app,
             commands::uninstall_app,
         ])
