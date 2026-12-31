@@ -3,11 +3,23 @@ import { APP_NAME, APP_VERSION, CHANGELOG, OTHER_WORKS, RELEASES_API, RELEASES_P
 import { recentDays, todayKey } from "./extra";
 import { previewSound } from "./sound";
 import { applyAppTheme, WIDGET_COLORS } from "./theme";
-import type { AiPlan, DataUsage, Settings, Stats, WorldClock } from "./types";
+import type { AiHistoryEntry, AiPlan, DataUsage, Settings, Stats, WorldClock } from "./types";
 import { $, escapeHtml, formatBytes, formatDateTime, iconSvg, modalConfirm, toast } from "./ui";
 import { windowReady } from "./win";
 
 type STab = "general" | "appearance" | "timer" | "ai" | "data" | "about";
+
+const AI_CHOICE_LABELS: Record<string, string> = {
+  timer: "计时器",
+  pomodoro: "番茄钟",
+  world: "世界时钟",
+  countdown: "倒数日",
+  mode: "切换挂件模式",
+};
+
+function shortText(s: string, max: number): string {
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
 
 const TIMEZONES = [
   "Asia/Shanghai",
@@ -37,6 +49,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   let tab: STab = "general";
   let hotkeyErrors: string[] = [];
   let aiPlan: AiPlan | null = null;
+  let aiPlanInstruction = "";
+  let aiHistory: AiHistoryEntry[] = [];
   let aiResultMessages: string[] = [];
   let aiDraftInstruction = "";
   let aiModeDraft: "fast" | "standard" | "precise" = "standard";
@@ -67,6 +81,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     applyAppTheme(settings.theme);
     hotkeyErrors = await api.getHotkeyErrors().catch(() => []);
     usage = await api.dataUsage().catch(() => null);
+    aiHistory = await api.aiHistoryList().catch(() => []);
     render();
   }
 
@@ -275,6 +290,35 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>`;
   }
 
+  function renderAiHistory(): string {
+    const list = (aiHistory || []).slice(0, 10);
+    if (!list.length) return `<div class="muted-line">还没有操作记录</div>`;
+    return list
+      .map((h) => {
+        const modeLabel = h.mode === "fast" ? "快速" : h.mode === "precise" ? "精准" : "标准";
+        const choice = h.choice && AI_CHOICE_LABELS[h.choice] ? ` · ${AI_CHOICE_LABELS[h.choice]}` : "";
+        const msg = (h.messages || []).join("；");
+        const status = h.undone ? "已撤回" : h.undoable ? "可撤回" : "不可撤回";
+        const undoBtn = !h.undone && h.undoable
+          ? `<button class="btn btn-sm" data-ai-undo="${escapeHtml(h.id)}">撤回</button>`
+          : "";
+        return `<div class="ai-history-row ${h.undone ? "undone" : ""}">
+          <div class="ai-history-main">
+            <div class="ai-history-head">
+              <b>${escapeHtml(h.at)}</b>
+              <span>${escapeHtml(modeLabel)}模式${escapeHtml(choice)}</span>
+              <span class="ai-history-status">${status}</span>
+            </div>
+            <div class="ai-history-line" title="${escapeHtml(h.instruction)}">指令：${escapeHtml(shortText(h.instruction || "（无）", 40))}</div>
+            <div class="ai-history-line" title="${escapeHtml(msg)}">结果：${escapeHtml(shortText(msg || "已执行", 60))}</div>
+            ${h.undone && h.undo_note ? `<div class="ai-history-note">${escapeHtml(h.undo_note)}</div>` : ""}
+          </div>
+          ${undoBtn}
+        </div>`;
+      })
+      .join("");
+  }
+
   function renderAi(): void {
     const s = settings!;
     const ai = s.ai || { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" };
@@ -282,6 +326,10 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const planText = aiPlan ? escapeHtml(aiPlan.plan) : "";
     const reviewHtml = aiPlan
       ? `<b class="${aiPlan.authorized ? "ok" : "warn"}">${aiPlan.authorized ? "已授权" : "待确认"}</b><span>${escapeHtml(aiPlan.review)}</span>`
+      : "";
+    const choiceLabel = aiPlan?.choice ? AI_CHOICE_LABELS[aiPlan.choice] || aiPlan.choice : "";
+    const metaHtml = aiPlan
+      ? `<div class="ai-meta" id="ai-meta">${choiceLabel ? `<span>AI 判定：${escapeHtml(choiceLabel)}</span>` : ""}<span>共 ${aiPlan.rounds} 轮</span></div>`
       : "";
     const resultHtml = aiResultMessages.length
       ? aiResultMessages.map((m) => `<div>${escapeHtml(m)}</div>`).join("")
@@ -330,9 +378,15 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <div class="ai-label">计划</div>
           <pre class="ai-plan" id="ai-plan">${planText}</pre>
           <div class="ai-review" id="ai-review">${reviewHtml}</div>
+          ${metaHtml}
           <div class="row-actions" style="margin-top:10px"><button class="btn btn-primary ai-confirm" id="ai-confirm">确认执行</button></div>
           <div class="ai-result" id="ai-result">${resultHtml}</div>
         </div>
+      </div>
+      <div class="panel">
+        <h3>操作记录</h3>
+        <p class="panel-sub">AI 智能增强的每次执行都会留痕，最多保留 100 条；可撤回最近的操作，恢复执行前的设置与计时默认值。</p>
+        <div class="ai-history" id="ai-history">${renderAiHistory()}</div>
       </div>`;
   }
 
@@ -544,6 +598,21 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       void api.openUrl(urlBtn.dataset.url);
       return;
     }
+    const undoBtn = t.closest("[data-ai-undo]") as HTMLElement | null;
+    if (undoBtn?.dataset.aiUndo) {
+      void (async () => {
+        try {
+          const msg = await api.aiHistoryUndo(undoBtn.dataset.aiUndo!);
+          toast(msg);
+          settings = await api.getSettings();
+          aiHistory = await api.aiHistoryList().catch(() => aiHistory);
+          renderAi();
+        } catch (err) {
+          toast(String(err));
+        }
+      })();
+      return;
+    }
     const wcDel = t.closest("[data-wc-del]") as HTMLElement | null;
     if (wcDel?.dataset.wcDel) {
       const idx = Number(wcDel.dataset.wcDel);
@@ -639,10 +708,12 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         }
         try {
           aiPlan = await api.aiPlanClock(instruction);
+          aiPlanInstruction = instruction;
           aiResultMessages = [];
           renderAi();
         } catch (err) {
           aiPlan = null;
+          aiPlanInstruction = "";
           aiResultMessages = [String(err)];
           renderAi();
           toast(String(err));
@@ -657,9 +728,10 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           return;
         }
         try {
-          const res = await api.aiApplyClock(aiPlan.plan);
+          const res = await api.aiApplyClock(aiPlanInstruction || aiDraftInstruction, aiPlan);
           aiResultMessages = res.messages && res.messages.length ? res.messages : ["已执行"];
           settings = await api.getSettings();
+          aiHistory = await api.aiHistoryList().catch(() => aiHistory);
           renderAi();
           toast(aiResultMessages.join("；"));
         } catch (err) {

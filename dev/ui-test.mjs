@@ -470,11 +470,38 @@ try {
   const aiPlanText = (await settings.locator(".ai-plan").textContent()) || "";
   check(aiPlanText.includes("timer"), `AI 智能增强生成 DSL 计划（${aiPlanText}）`);
   check(((await settings.locator(".ai-review").textContent()) || "").includes("已授权"), "AI 智能增强复核授权显示");
+  const aiMeta = (await settings.locator("#ai-meta").textContent()) || "";
+  check(aiMeta.includes("AI 判定：计时器") && aiMeta.includes("轮"), `AI 判定类别与轮数显示（${aiMeta}）`);
   await settings.click(".ai-confirm");
-  await settings.waitForTimeout(320);
+  await settings.waitForTimeout(360);
   const aiSaved = (await readMock(settings)).settings;
   check(aiSaved.timer_h === 0 && aiSaved.timer_m === 25 && aiSaved.timer_s === 0, "AI 智能增强确认执行写入计时器默认时长");
   check(((await settings.locator(".ai-result").textContent()) || "").includes("计时器已设为 25 分钟"), "AI 智能增强执行结果提示");
+  const histMock = (await readMock(settings)).aiHistory || [];
+  check(
+    histMock.length === 1 && histMock[0].undone === false && histMock[0].choice === "timer" && histMock[0].undoable === true,
+    "AI 执行写入操作记录",
+  );
+  check(((await settings.locator("#ai-history").textContent()) || "").includes("设置一个 25 分钟计时器"), "设置页显示操作记录");
+  check((await settings.locator("[data-ai-undo]").count()) === 1, "可撤回记录显示撤回按钮");
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
+  await page.waitForTimeout(200);
+  check(((await page.locator(".w-timer .t-remain").textContent()) || "") === "25:00", "AI 执行后挂件计时器变为 25:00");
+  await settings.click("[data-ai-undo]");
+  await settings.waitForTimeout(400);
+  const afterUndo = await readMock(settings);
+  check(
+    afterUndo.settings.timer_h === 0 && afterUndo.settings.timer_m === 5 && afterUndo.settings.timer_s === 0,
+    "撤回后计时器默认时长恢复",
+  );
+  check(((afterUndo.aiHistory || [])[0] || {}).undone === true, "撤回后操作记录标记为已撤回");
+  check(((await settings.locator("#ai-history").textContent()) || "").includes("已撤回"), "操作记录显示已撤回状态");
+  check((await settings.locator("[data-ai-undo]").count()) === 0, "已撤回记录不再显示撤回按钮");
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
+  await page.waitForTimeout(200);
+  check(((await page.locator(".w-timer .t-remain").textContent()) || "") === "05:00", "撤回后挂件计时器恢复 05:00");
 
   // 数据
   await settings.click('.nav-item[data-tab="data"]');

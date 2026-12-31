@@ -129,6 +129,8 @@ pub fn run() {
             commands::open_url,
             commands::ai_plan_clock,
             commands::ai_apply_clock,
+            commands::ai_history_list,
+            commands::ai_history_undo,
             commands::quit_app,
             commands::uninstall_app,
         ])

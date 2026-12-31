@@ -94,7 +94,7 @@ impl Default for AiSettings {
     }
 }
 
-/// AI 智能增强生成的计划：模式、DSL、复核说明、是否授权、实际调用轮数
+/// AI 智能增强生成的计划：模式、DSL、复核说明、是否授权、实际调用轮数、判定类别
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiPlan {
     #[serde(default)]
@@ -107,13 +107,50 @@ pub struct AiPlan {
     pub authorized: bool,
     #[serde(default)]
     pub rounds: u32,
+    #[serde(default)]
+    pub choice: String,
 }
 
-/// AI 智能增强确认执行后的结果消息
+/// AI 智能增强确认执行后的结果消息与操作记录 id
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiApplyResult {
     #[serde(default)]
     pub messages: Vec<String>,
+    #[serde(default)]
+    pub history_id: String,
+}
+
+/// AI 智能增强操作留痕：每次确认执行写一条，支持按 undo_data 撤回
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct AiHistoryEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub instruction: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub plan: String,
+    #[serde(default)]
+    pub review: String,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub rounds: u32,
+    #[serde(default)]
+    pub choice: String,
+    #[serde(default)]
+    pub messages: Vec<String>,
+    #[serde(default)]
+    pub undoable: bool,
+    #[serde(default)]
+    pub undone: bool,
+    #[serde(default)]
+    pub undo_note: String,
+    #[serde(default)]
+    pub undo_data: String,
 }
 fn default_volume() -> u32 {
     DEFAULT_VOLUME

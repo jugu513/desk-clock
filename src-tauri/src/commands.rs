@@ -767,6 +767,68 @@ countdown_off — 关闭倒数日\n\
     )
 }
 
+/// 撤回快照：只存非敏感字段，绝不包含 AI 密钥
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+struct AiTimerUndo {
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    timer_running: bool,
+    #[serde(default)]
+    timer_started: bool,
+    #[serde(default)]
+    pomo_running: bool,
+    #[serde(default)]
+    pomo_started: bool,
+    #[serde(default)]
+    pomo_task: String,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+struct AiUndoData {
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    timer_h: u32,
+    #[serde(default)]
+    timer_m: u32,
+    #[serde(default)]
+    timer_s: u32,
+    #[serde(default)]
+    pomodoro_work_min: u32,
+    #[serde(default)]
+    pomodoro_break_min: u32,
+    #[serde(default)]
+    pomodoro_rounds: u32,
+    #[serde(default)]
+    pomo_task: String,
+    #[serde(default)]
+    world_clocks: Vec<WorldClock>,
+    #[serde(default)]
+    countdown: Countdown,
+    #[serde(default)]
+    timer: AiTimerUndo,
+}
+
+const AI_CHOICE_OPTIONS: [(&str, &str); 5] = [
+    ("timer", "计时器"),
+    ("pomodoro", "番茄钟"),
+    ("world", "世界时钟"),
+    ("countdown", "倒数日"),
+    ("mode", "切换挂件模式"),
+];
+
+fn choice_label(choice: &str) -> &'static str {
+    match choice {
+        "timer" => "计时器",
+        "pomodoro" => "番茄钟",
+        "world" => "世界时钟",
+        "countdown" => "倒数日",
+        "mode" => "切换挂件模式",
+        _ => "通用",
+    }
+}
+
 #[tauri::command]
 pub async fn ai_plan_clock(state: State<'_, AppState>, instruction: String) -> Result<AiPlan, String> {
     let instruction = instruction.trim().to_string();
@@ -788,9 +850,20 @@ pub async fn ai_plan_clock(state: State<'_, AppState>, instruction: String) -> R
         };
         (settings.ai.clone(), clock_ai_system_prompt(&settings, &snap))
     };
-    tauri::async_runtime::spawn_blocking(move || crate::ai::run_plan(&ai, &system, &instruction))
-        .await
-        .map_err(|e| format!("AI 智能增强调用失败: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let (choice, _choose_rounds) = crate::ai::run_choose(&ai, &instruction, &AI_CHOICE_OPTIONS)?;
+        let label = choice_label(&choice);
+        let scoped_system = format!(
+            "{system}\n\n本次只允许使用「{label}」类操作，不要输出其他类别的操作。"
+        );
+        let mut plan = crate::ai::run_plan_checked(&ai, &scoped_system, &instruction, |p| {
+            crate::dsl::parse_plan(p).map(|_| ())
+        })?;
+        plan.choice = choice;
+        Ok(plan)
+    })
+    .await
+    .map_err(|e| format!("AI 智能增强调用失败: {e}"))?
 }
 
 fn save_ai_settings(
@@ -811,14 +884,50 @@ fn save_ai_settings(
 }
 
 #[tauri::command]
-pub fn ai_apply_clock(app: AppHandle, state: State<'_, AppState>, plan: String) -> Result<AiApplyResult, String> {
-    let ops = crate::dsl::parse_plan(&plan)?;
+pub fn ai_apply_clock(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    instruction: String,
+    plan: AiPlan,
+) -> Result<AiApplyResult, String> {
+    let plan_text = plan.plan.trim().to_string();
+    if plan_text.is_empty() {
+        return Err("计划里没有可执行的操作".into());
+    }
+    let ops = crate::dsl::parse_plan(&plan_text)?;
     if ops.is_empty() {
         return Err("计划里没有可执行的操作".into());
     }
-    let mut working = {
+    let (mut working, undo_data) = {
         let store = lock_store(&state)?;
-        store.settings.clone()
+        let settings = store.settings.clone();
+        let snap = {
+            let eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
+            eng.snapshot(timer::now_ms())
+        };
+        let undo = AiUndoData {
+            mode: settings.mode.clone(),
+            timer_h: settings.timer_h,
+            timer_m: settings.timer_m,
+            timer_s: settings.timer_s,
+            pomodoro_work_min: settings.pomodoro_work_min,
+            pomodoro_break_min: settings.pomodoro_break_min,
+            pomodoro_rounds: settings.pomodoro_rounds,
+            pomo_task: settings.pomo_task.clone(),
+            world_clocks: settings.world_clocks.clone(),
+            countdown: settings.countdown.clone(),
+            timer: AiTimerUndo {
+                mode: snap.mode.clone(),
+                timer_running: snap.timer_running,
+                timer_started: snap.timer_started,
+                pomo_running: snap.pomo_running,
+                pomo_started: snap.pomo_started,
+                pomo_task: settings.pomo_task.clone(),
+            },
+        };
+        let undo_data =
+            serde_json::to_string(&undo).map_err(|e| format!("保存撤回快照失败: {e}"))?;
+        (settings, undo_data)
     };
     let mut messages: Vec<String> = Vec::new();
     let mut mode_changed = false;
@@ -987,8 +1096,121 @@ pub fn ai_apply_clock(app: AppHandle, state: State<'_, AppState>, plan: String) 
         };
         windows::apply_mode_height(&app, &final_settings.mode, &final_settings);
     }
+    let now = chrono::Local::now();
+    let history_id = format!("h-{}", now.timestamp_millis());
+    let entry = AiHistoryEntry {
+        id: history_id.clone(),
+        at: now.format("%Y-%m-%d %H:%M:%S").to_string(),
+        instruction: truncate_chars(&instruction, 500),
+        mode: plan.mode.clone(),
+        plan: plan_text,
+        review: plan.review.clone(),
+        authorized: plan.authorized,
+        rounds: plan.rounds,
+        choice: plan.choice.clone(),
+        messages: messages.clone(),
+        undoable: true,
+        undone: false,
+        undo_note: String::new(),
+        undo_data,
+    };
+    {
+        let mut store = lock_store(&state)?;
+        store.add_ai_history(entry)?;
+    }
     push_timer_state(&app, &state);
-    Ok(AiApplyResult { messages })
+    Ok(AiApplyResult {
+        messages,
+        history_id,
+    })
+}
+
+#[tauri::command]
+pub fn ai_history_list(state: State<'_, AppState>) -> Result<Vec<AiHistoryEntry>, String> {
+    let store = lock_store(&state)?;
+    Ok(store.list_ai_history())
+}
+
+#[tauri::command]
+pub fn ai_history_undo(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, String> {
+    let undo = {
+        let store = lock_store(&state)?;
+        let list = store.list_ai_history();
+        let Some(entry) = list.into_iter().find(|e| e.id == id) else {
+            return Err("找不到这条操作记录".into());
+        };
+        if !entry.undoable || entry.undo_data.trim().is_empty() {
+            return Err("这条记录不支持撤回".into());
+        }
+        if entry.undone {
+            return Err("这条记录已经撤回过了".into());
+        }
+        serde_json::from_str::<AiUndoData>(&entry.undo_data)
+            .map_err(|_| "撤回数据损坏，无法撤回".to_string())?
+    };
+    let mut working = {
+        let store = lock_store(&state)?;
+        store.settings.clone()
+    };
+    working.mode = valid_mode(&undo.mode);
+    working.timer_h = undo.timer_h;
+    working.timer_m = undo.timer_m;
+    working.timer_s = undo.timer_s;
+    working.pomodoro_work_min = undo.pomodoro_work_min;
+    working.pomodoro_break_min = undo.pomodoro_break_min;
+    working.pomodoro_rounds = undo.pomodoro_rounds;
+    working.pomo_task = undo.pomo_task.clone();
+    working.world_clocks = undo.world_clocks.clone();
+    working.countdown = undo.countdown.clone();
+    let saved = {
+        let mut store = lock_store(&state)?;
+        store.update_settings(working)?
+    };
+    {
+        let mut eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
+        eng.apply_settings(&saved);
+        eng.set_pomo_task(&saved.pomo_task);
+    }
+    windows::apply_mode_height(&app, &saved.mode, &saved);
+    set_mode_internal(&app, &saved.mode)?;
+    let was_timer_running = undo.timer.timer_running;
+    let was_pomo_running = undo.timer.pomo_running;
+    {
+        let mut eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
+        let now = timer::now_ms();
+        let total = timer::timer_ms(saved.timer_h, saved.timer_m, saved.timer_s);
+        if total > 0 {
+            eng.timer_set(saved.timer_h, saved.timer_m, saved.timer_s)?;
+        } else {
+            eng.timer_reset();
+        }
+        eng.pomodoro_reset();
+        if was_pomo_running {
+            eng.pomodoro_start(now);
+        }
+        if was_timer_running {
+            eng.timer_start(now);
+        }
+    }
+    let mut msg = "已撤回：设置已恢复，计时进度已重置".to_string();
+    if was_timer_running || was_pomo_running {
+        msg.push_str("，运行中的计时 / 番茄已重新开始");
+    }
+    {
+        let mut store = lock_store(&state)?;
+        store.mark_ai_history_undone(&id, &msg)?;
+    }
+    let final_settings = {
+        let store = lock_store(&state)?;
+        store.settings.clone()
+    };
+    let _ = app.emit("settings-changed", &final_settings);
+    push_timer_state(&app, &state);
+    Ok(msg)
 }
 
 #[cfg(test)]

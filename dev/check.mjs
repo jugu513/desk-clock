@@ -117,6 +117,17 @@ check(aiRs.includes("https://spark-api-open.xf-yun.com/v1"), "AI 智能增强内
 check(aiRs.includes("BUILTIN_KEY_BYTES"), "AI 智能增强内置密钥存在");
 check(read("src-tauri/src/dsl.rs").includes("parse_plan"), "dsl.rs 有 parse_plan");
 
+// 操作留痕与撤回、严格选项轮询
+check(aiRs.includes("choose_with") && aiRs.includes("run_choose"), "ai.rs 有 choose_with / run_choose");
+check(aiRs.includes("plan_with_validate") && aiRs.includes("run_plan_checked"), "ai.rs 有 plan_with_validate / run_plan_checked");
+check(read("src-tauri/src/commands.rs").includes("ai_history_list") && read("src-tauri/src/commands.rs").includes("ai_history_undo"), "commands.rs 有操作记录命令");
+check(read("src-tauri/src/store.rs").includes("ai-history.json"), "store.rs 持久化 ai-history.json");
+check(readme.includes("留痕") && readme.includes("撤回") && readme.includes("操作记录"), "README 写了留痕 / 撤回 / 操作记录");
+check(readme.includes("ai-history.json"), "README 写了 ai-history.json");
+check(readmeEn.includes("ai-history.json") && /undo/i.test(readmeEn), "README.en 写了 ai-history.json 与撤回");
+check(read("docs/FAQ.md").includes("操作记录") && read("docs/FAQ.md").includes("撤回") && read("docs/FAQ.md").includes("ai-history.json"), "FAQ 写了操作记录与撤回");
+check(read("src/config.ts").includes("操作留痕与撤回"), "更新日志含操作留痕与撤回");
+
 // 新功能文档同步
 check(readme.includes("session.json") && readme.includes("stats.json"), "README 写了 session.json 与 stats.json");
 check(readmeEn.includes("session.json") && readmeEn.includes("stats.json"), "README.en 写了 session.json 与 stats.json");

@@ -205,10 +205,48 @@ fn rejection_note(raw: &str) -> String {
     }
 }
 
-/// 按模式生成并复核计划：
-/// fast = 生成 1 轮；standard = 生成 + 1 轮复核；precise = 生成 + 最多 3 轮复核（直到通过）。
-/// rounds 记录实际调用次数。
-pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+/// 清理选项输出：去掉围栏、空白、引号、标点和 Markdown 修饰，取首行
+fn clean_choice(raw: &str) -> String {
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.chars().all(|c| c == '`') {
+            continue;
+        }
+        let cleaned = t.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '-');
+        if !cleaned.is_empty() {
+            return cleaned.to_string();
+        }
+    }
+    String::new()
+}
+
+fn match_choice(raw: &str, options: &[(&str, &str)]) -> Option<String> {
+    let cleaned = clean_choice(raw);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_lowercase();
+    for (key, _) in options {
+        if lower == key.to_lowercase() {
+            return Some((*key).to_string());
+        }
+    }
+    for (key, desc) in options {
+        if cleaned == desc.trim() {
+            return Some((*key).to_string());
+        }
+    }
+    None
+}
+
+/// 严格选择：只允许从给定选项里选一个代号，按模式轮询重试。
+/// fast = 最多 2 次，standard = 最多 3 次，precise = 最多 5 次。返回 (key, 实际尝试次数)。
+pub fn choose_with<F>(
+    ai: &AiSettings,
+    question: &str,
+    options: &[(&str, &str)],
+    call: F,
+) -> Result<(String, u32), String>
 where
     F: Fn(&str, &str) -> Result<String, String>,
 {
@@ -216,12 +254,103 @@ where
         return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
     }
     let mode = valid_mode(&ai.mode);
+    let max_attempts: u32 = match mode.as_str() {
+        "fast" => 2,
+        "precise" => 5,
+        _ => 3,
+    };
+    let list = options
+        .iter()
+        .map(|(k, d)| format!("- {k}：{d}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let keys = options
+        .iter()
+        .map(|(k, _)| *k)
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let system = format!(
+        "你是桌面时钟的选项判定助手。只能从给定选项里选一个，只输出选项代号本身，不要解释、标点或 Markdown。\n可选选项：\n{list}"
+    );
+    let mut user = question.trim().to_string();
+    let mut attempts: u32 = 0;
+    for _ in 0..max_attempts {
+        attempts += 1;
+        let raw = call(&system, &user)?;
+        if let Some(key) = match_choice(&raw, options) {
+            return Ok((key, attempts));
+        }
+        user = format!("{user}\n\n上次输出不合要求，只能输出以下代号之一：{keys}");
+    }
+    Err(format!(
+        "AI 智能增强没有按要求输出选项（只能选：{keys}），请重试或换精准模式"
+    ))
+}
+
+pub fn run_choose(
+    ai: &AiSettings,
+    question: &str,
+    options: &[(&str, &str)],
+) -> Result<(String, u32), String> {
+    choose_with(ai, question, options, |s, u| chat(ai, s, u))
+}
+
+/// 按模式生成并复核计划：
+/// 生成阶段空结果或 validate 不通过时带反馈轮询重试（fast=2 / standard=3 / precise=4）；
+/// 生成后 fast 直接授权，standard 复核 1 轮，precise 最多 3 轮复核。
+/// rounds 记录实际调用次数。
+pub fn plan_with_validate<F, V>(
+    ai: &AiSettings,
+    system: &str,
+    user: &str,
+    validate: V,
+    call: F,
+) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+    V: Fn(&str) -> Result<(), String>,
+{
+    if !ai.enabled {
+        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+    }
+    let mode = valid_mode(&ai.mode);
     let mut rounds: u32 = 0;
-    rounds += 1;
-    let raw = call(system, user)?;
-    let mut plan = clean_plan(&raw);
-    if !has_dsl(&plan) {
-        return Err("AI 智能增强没有生成可执行的操作，请换个说法再试".into());
+    let max_gen: u32 = match mode.as_str() {
+        "fast" => 2,
+        "standard" => 3,
+        _ => 4,
+    };
+    let mut user_prompt = user.to_string();
+    let mut plan = String::new();
+    let mut last_err = String::new();
+    let mut generated = false;
+    for _ in 0..max_gen {
+        rounds += 1;
+        let raw = call(system, &user_prompt)?;
+        let cleaned = clean_plan(&raw);
+        if !has_dsl(&cleaned) {
+            last_err = "AI 智能增强没有生成可执行的操作，请换个说法再试".into();
+            user_prompt = format!(
+                "{user_prompt}\n\n上次输出不符合要求：没有生成可执行的操作。请重新输出只包含操作的 DSL，每行一个操作，不要解释。"
+            );
+            continue;
+        }
+        match validate(&cleaned) {
+            Ok(()) => {
+                plan = cleaned;
+                generated = true;
+                break;
+            }
+            Err(e) => {
+                last_err = format!("AI 智能增强生成的计划不合法：{e}");
+                user_prompt = format!(
+                    "{user_prompt}\n\n上次输出不符合要求：{e}。请重新输出只包含操作的 DSL，每行一个操作，不要解释。"
+                );
+            }
+        }
+    }
+    if !generated {
+        return Err(last_err);
     }
     if mode == "fast" {
         return Ok(AiPlan {
@@ -230,6 +359,7 @@ where
             review: "快速模式：直接生成，未做复核".into(),
             authorized: true,
             rounds,
+            choice: String::new(),
         });
     }
     let max_review = if mode == "precise" { 3 } else { 1 };
@@ -248,8 +378,15 @@ where
         }
         let cleaned = clean_plan(&raw_review);
         if has_dsl(&cleaned) {
-            plan = cleaned;
-            review_note = "复核修正了计划，请确认后执行".into();
+            match validate(&cleaned) {
+                Ok(()) => {
+                    plan = cleaned;
+                    review_note = "复核修正了计划，请确认后执行".into();
+                }
+                Err(e) => {
+                    review_note = format!("复核修正后的计划不合法，已保留原计划：{e}");
+                }
+            }
             continue;
         }
         review_note = rejection_note(&raw_review);
@@ -261,11 +398,26 @@ where
         review: review_note,
         authorized,
         rounds,
+        choice: String::new(),
     })
+}
+
+pub fn plan_with<F>(ai: &AiSettings, system: &str, user: &str, call: F) -> Result<AiPlan, String>
+where
+    F: Fn(&str, &str) -> Result<String, String>,
+{
+    plan_with_validate(ai, system, user, |_| Ok(()), call)
 }
 
 pub fn run_plan(ai: &AiSettings, system: &str, user: &str) -> Result<AiPlan, String> {
     plan_with(ai, system, user, |s, u| chat(ai, s, u))
+}
+
+pub fn run_plan_checked<V>(ai: &AiSettings, system: &str, user: &str, validate: V) -> Result<AiPlan, String>
+where
+    V: Fn(&str) -> Result<(), String>,
+{
+    plan_with_validate(ai, system, user, validate, |s, u| chat(ai, s, u))
 }
 
 #[cfg(test)]
@@ -408,5 +560,197 @@ mod tests {
         assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
         let err = chat(&ai, "s", "u").unwrap_err();
         assert!(err.contains("AI 智能增强未开启"));
+    }
+
+    const CHOICE_OPTS: [(&str, &str); 5] = [
+        ("timer", "计时器"),
+        ("pomodoro", "番茄钟"),
+        ("world", "世界时钟"),
+        ("countdown", "倒数日"),
+        ("mode", "切换挂件模式"),
+    ];
+
+    #[test]
+    fn choose_accepts_clean_and_noisy_output() {
+        let ai = AiSettings::default();
+        let (key, attempts) = choose_with(&ai, "设置 25 分钟计时", &CHOICE_OPTS, |s, u| {
+            assert!(s.contains("只能从给定选项里选一个"));
+            assert!(s.contains("- timer：计时器"));
+            assert!(s.contains("- mode：切换挂件模式"));
+            assert_eq!(u, "设置 25 分钟计时");
+            Ok("```\n  TIMER \n```".into())
+        })
+        .unwrap();
+        assert_eq!(key, "timer");
+        assert_eq!(attempts, 1);
+
+        let (key, _) = choose_with(&ai, "q", &CHOICE_OPTS, |_s, _u| Ok("「pomodoro」".into())).unwrap();
+        assert_eq!(key, "pomodoro");
+        let (key, _) = choose_with(&ai, "q", &CHOICE_OPTS, |_s, _u| Ok("**world**。".into())).unwrap();
+        assert_eq!(key, "world");
+        let (key, _) = choose_with(&ai, "q", &CHOICE_OPTS, |_s, _u| Ok("```countdown```".into())).unwrap();
+        assert_eq!(key, "countdown");
+    }
+
+    #[test]
+    fn choose_matches_chinese_description() {
+        let ai = AiSettings::default();
+        let (key, attempts) =
+            choose_with(&ai, "添加东京", &CHOICE_OPTS, |_s, _u| Ok("世界时钟".into())).unwrap();
+        assert_eq!(key, "world");
+        assert_eq!(attempts, 1);
+        let (key, _) = choose_with(&ai, "切换", &CHOICE_OPTS, |_s, _u| Ok("切换挂件模式".into())).unwrap();
+        assert_eq!(key, "mode");
+    }
+
+    #[test]
+    fn choose_retries_with_feedback_then_succeeds() {
+        let ai = AiSettings::default();
+        let n = std::cell::Cell::new(0);
+        let (key, attempts) = choose_with(&ai, "设置倒数日", &CHOICE_OPTS, |_s, u| {
+            let k = n.get() + 1;
+            n.set(k);
+            if k == 1 {
+                assert!(!u.contains("上次输出不合要求"));
+                Ok("我觉得应该选倒数日".into())
+            } else {
+                assert!(u.contains("上次输出不合要求"));
+                assert!(u.contains("timer / pomodoro / world / countdown / mode"));
+                Ok("countdown".into())
+            }
+        })
+        .unwrap();
+        assert_eq!(key, "countdown");
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn choose_attempt_limits_by_mode_and_error_message() {
+        for (mode, expected) in [("fast", 2u32), ("standard", 3), ("precise", 5)] {
+            let mut ai = AiSettings::default();
+            ai.mode = mode.into();
+            let calls = std::cell::Cell::new(0);
+            let err = choose_with(&ai, "q", &CHOICE_OPTS, |_s, _u| {
+                calls.set(calls.get() + 1);
+                Ok("不知道".into())
+            })
+            .unwrap_err();
+            assert_eq!(calls.get(), expected, "{mode} 尝试次数");
+            assert!(
+                err.contains("AI 智能增强没有按要求输出选项")
+                    && err.contains("timer / pomodoro / world / countdown / mode")
+                    && err.contains("请重试或换精准模式"),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_with_validate_retries_on_parse_failure() {
+        let ai = AiSettings::default();
+        let calls = std::cell::Cell::new(0);
+        let plan = plan_with_validate(
+            &ai,
+            "sys",
+            "25 分钟计时",
+            |p| {
+                if p.contains("timer 25m") {
+                    Ok(())
+                } else {
+                    Err("第 1 行：不认识的操作「bogus」".into())
+                }
+            },
+            |_s, u| {
+                let k = calls.get() + 1;
+                calls.set(k);
+                match k {
+                    1 => {
+                        assert!(!u.contains("上次输出不符合要求"));
+                        Ok("bogus 1".into())
+                    }
+                    2 => {
+                        assert!(u.contains("上次输出不符合要求") && u.contains("bogus"));
+                        Ok("timer 25m".into())
+                    }
+                    3 => Ok("授权\n符合需求".into()),
+                    _ => panic!("不应该有第 4 次调用"),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 3);
+        assert_eq!(plan.plan, "timer 25m");
+        assert!(plan.authorized);
+        assert_eq!(plan.rounds, 3);
+        assert_eq!(plan.choice, "");
+    }
+
+    #[test]
+    fn plan_with_validate_generation_attempts_by_mode() {
+        for (mode, expected) in [("fast", 2u32), ("standard", 3), ("precise", 4)] {
+            let mut ai = AiSettings::default();
+            ai.mode = mode.into();
+            let calls = std::cell::Cell::new(0);
+            let err = plan_with_validate(
+                &ai,
+                "sys",
+                "u",
+                |_p| Err("校验不通过".into()),
+                |_s, _u| {
+                    calls.set(calls.get() + 1);
+                    Ok("timer 25m".into())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls.get(), expected, "{mode} 生成尝试次数");
+            assert!(err.contains("校验不通过"), "{err}");
+        }
+        // 空输出也会重试到上限
+        let mut ai = AiSettings::default();
+        ai.mode = "fast".into();
+        let calls = std::cell::Cell::new(0);
+        let err = plan_with_validate(
+            &ai,
+            "sys",
+            "u",
+            |_p| Ok(()),
+            |_s, _u| {
+                calls.set(calls.get() + 1);
+                Ok("说明文字".into())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls.get(), 2);
+        assert!(err.contains("没有生成可执行的操作"), "{err}");
+    }
+
+    #[test]
+    fn review_invalid_correction_keeps_original_plan_and_notes() {
+        let ai = AiSettings::default();
+        let n = std::cell::Cell::new(0);
+        let plan = plan_with_validate(
+            &ai,
+            "sys",
+            "25 分钟计时",
+            |p| {
+                if p == "timer 25m" {
+                    Ok(())
+                } else {
+                    Err("时间格式不对".into())
+                }
+            },
+            |_s, _u| {
+                let k = n.get() + 1;
+                n.set(k);
+                match k {
+                    1 => Ok("timer 25m".into()),
+                    _ => Ok("timer 坏参数".into()),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.plan, "timer 25m");
+        assert!(!plan.authorized);
+        assert!(plan.review.contains("已保留原计划") && plan.review.contains("时间格式不对"), "{}", plan.review);
     }
 }

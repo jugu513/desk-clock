@@ -55,7 +55,9 @@ export const api = {
   importPath: (path: string) => call<T.ImportResult>("import_path", { path }),
   openUrl: (url: string) => call<void>("open_url", { url }),
   aiPlanClock: (instruction: string) => call<T.AiPlan>("ai_plan_clock", { instruction }),
-  aiApplyClock: (plan: string) => call<T.AiApplyResult>("ai_apply_clock", { plan }),
+  aiApplyClock: (instruction: string, plan: T.AiPlan) => call<T.AiApplyResult>("ai_apply_clock", { instruction, plan }),
+  aiHistoryList: () => call<T.AiHistoryEntry[]>("ai_history_list"),
+  aiHistoryUndo: (id: string) => call<string>("ai_history_undo", { id }),
   quitApp: () => call<void>("quit_app"),
   uninstallApp: (deleteData: boolean) => call<void>("uninstall_app", { deleteData }),
   async pickImportPath(): Promise<string | null> {

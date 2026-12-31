@@ -155,6 +155,10 @@ impl Store {
         self.data_dir.join("stats.json")
     }
 
+    pub fn ai_history_path(&self) -> PathBuf {
+        self.data_dir.join("ai-history.json")
+    }
+
     /// 读取上次退出时的计时 / 番茄会话；文件不存在或损坏返回 None
     pub fn load_session(&self) -> Option<SessionState> {
         read_json(&self.session_path())
@@ -182,6 +186,35 @@ impl Store {
 
     pub fn clear_stats(&mut self) -> Result<(), String> {
         self.save_stats(&Stats::default())
+    }
+
+    /// AI 智能增强操作记录，新的在前，最多保留 100 条
+    pub fn list_ai_history(&self) -> Vec<AiHistoryEntry> {
+        read_json(&self.ai_history_path()).unwrap_or_default()
+    }
+
+    fn save_ai_history(&self, list: &[AiHistoryEntry]) -> Result<(), String> {
+        write_json(&self.ai_history_path(), &list)
+    }
+
+    pub fn add_ai_history(&mut self, entry: AiHistoryEntry) -> Result<(), String> {
+        let mut list = self.list_ai_history();
+        list.insert(0, entry);
+        list.truncate(100);
+        self.save_ai_history(&list)
+    }
+
+    pub fn mark_ai_history_undone(&mut self, id: &str, note: &str) -> Result<(), String> {
+        let mut list = self.list_ai_history();
+        let Some(pos) = list.iter().position(|e| e.id == id) else {
+            return Err("找不到这条操作记录".into());
+        };
+        if list[pos].undone {
+            return Err("这条记录已经撤回过了".into());
+        }
+        list[pos].undone = true;
+        list[pos].undo_note = note.to_string();
+        self.save_ai_history(&list)
     }
 
     pub fn backups_dir(&self) -> PathBuf {
@@ -320,7 +353,7 @@ impl Store {
             return Err("目标文件夹不是空的，请选一个空文件夹".into());
         }
         move_path(&self.backups_dir(), &target.join("backups"))?;
-        for name in ["session.json", "stats.json"] {
+        for name in ["session.json", "stats.json", "ai-history.json"] {
             move_path(&self.data_dir.join(name), &target.join(name))?;
         }
         self.data_dir = target.clone();
@@ -360,6 +393,11 @@ impl Store {
             .compression_method(zip::CompressionMethod::Deflated);
         zw.start_file("settings.json", opts).map_err(|e| format!("打包失败: {e}"))?;
         zw.write_all(&settings).map_err(|e| format!("打包失败: {e}"))?;
+        // 操作记录不含密钥，随备份和导出一起打包
+        if let Ok(history) = fs::read(self.ai_history_path()) {
+            zw.start_file("ai-history.json", opts).map_err(|e| format!("打包失败: {e}"))?;
+            zw.write_all(&history).map_err(|e| format!("打包失败: {e}"))?;
+        }
         Ok(())
     }
 
@@ -739,6 +777,57 @@ mod tests {
         assert_eq!(usage.backup_count, 1);
         assert!(usage.backups_bytes > 0);
         assert!(usage.settings_bytes > 0);
+    }
+
+    #[test]
+    fn ai_history_persist_limit_and_undo() {
+        let (dir, mut store) = new_store();
+        assert!(store.list_ai_history().is_empty());
+        for i in 0..105 {
+            let entry = AiHistoryEntry {
+                id: format!("h-{i}"),
+                at: "2027-01-01 10:00:00".into(),
+                instruction: format!("指令 {i}"),
+                mode: "standard".into(),
+                plan: "timer 25m".into(),
+                undo_data: "{\"mode\":\"clock\"}".into(),
+                undoable: true,
+                ..Default::default()
+            };
+            store.add_ai_history(entry).unwrap();
+        }
+        let list = store.list_ai_history();
+        assert_eq!(list.len(), 100);
+        assert_eq!(list[0].id, "h-104");
+        assert_eq!(list[99].id, "h-5");
+        let reloaded = Store::load_at(store.root_dir.clone(), Some(store.data_dir.clone()));
+        assert_eq!(reloaded.list_ai_history()[0].id, "h-104");
+
+        store.mark_ai_history_undone("h-104", "已撤回").unwrap();
+        let after = store.list_ai_history();
+        assert!(after[0].undone);
+        assert_eq!(after[0].undo_note, "已撤回");
+        let err = store.mark_ai_history_undone("h-104", "再撤").unwrap_err();
+        assert_eq!(err, "这条记录已经撤回过了");
+        assert!(store.mark_ai_history_undone("h-none", "x").is_err());
+
+        // 备份包含 ai-history.json，且不带密钥
+        store.settings.ai.api_key = "sk-secret".into();
+        store.save_settings_file().unwrap();
+        let backup = store.create_backup().unwrap();
+        let file = fs::File::open(&backup).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut raw = String::new();
+        archive.by_name("ai-history.json").unwrap().read_to_string(&mut raw).unwrap();
+        assert!(raw.contains("h-104"));
+        assert!(!raw.contains("sk-secret"));
+
+        // 改数据目录会带着 ai-history.json 一起走
+        let target = dir.path().join("custom-ai-data");
+        fs::create_dir_all(&target).unwrap();
+        store.set_data_dir(target.to_string_lossy().as_ref()).unwrap();
+        assert!(target.join("ai-history.json").is_file());
+        assert_eq!(store.list_ai_history().len(), 100);
     }
 
     #[test]

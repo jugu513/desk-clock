@@ -1,6 +1,53 @@
+<div align="center">
+
 # DeskClock
 
-A desktop clock widget with a timer and a pomodoro timer. Portable Windows exe, no installer, works offline.
+**A desktop clock widget with a timer and a pomodoro timer.**
+
+Portable Windows exe, no installer, works offline. All data stays on your machine.
+
+[![Latest Release](https://img.shields.io/github/v/release/jugu513/desk-clock?style=flat-square&label=Latest%20Release)](https://github.com/jugu513/desk-clock/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows-0078d4?style=flat-square)](https://github.com/jugu513/desk-clock/releases/latest)
+[![License](https://img.shields.io/badge/License-MIT-3da639?style=flat-square)](https://github.com/jugu513/desk-clock/blob/main/LICENSE)
+
+[Download](#download) · [Features](#features) · [Screenshots](#screenshots) · [Usage](#usage) · [Data](#data) · [Tip jar](#tip-jar)
+
+</div>
+
+## Download
+
+| Version | File | How |
+| --- | --- | --- |
+| Latest | [DeskClock_0.1.0_win64_portable.zip](https://github.com/jugu513/desk-clock/releases/latest/download/DeskClock_0.1.0_win64_portable.zip) | Unzip, double-click `DeskClock.exe` |
+
+Also available on [Releases](https://github.com/jugu513/desk-clock/releases).
+
+> [!TIP]
+> Verify the download against `SHA256SUMS.txt`; the checksum is published with each release.
+
+> [!NOTE]
+> Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most Windows 10). Portable green build: no registry entries, just delete the shortcuts and program files to remove it.
+
+## Features
+
+| Scenario | Capabilities |
+| --- | --- |
+| Desktop clock | Borderless, transparent, always-on-top widget; draggable, remembers position and width, handles multiple monitors and high DPI; 24 / 12-hour time, optional seconds, date, weekday, lunar date; three styles and seven color schemes, adjustable opacity and font size |
+| Timer | Hour / minute / second input, 1 / 3 / 5 / 10 / 25 minute presets, start / pause / resume / reset, Windows notification and sound at the end |
+| Pomodoro | 25 min work / 5 min break / 4 rounds by default, configurable; automatic work / break switching, current round, remaining time and task name |
+| Resume across restarts | Timer and pomodoro progress is written to `session.json`; unfinished runs continue after restart, finished runs notify once |
+| Pomodoro stats | Completed rounds and focus minutes per day in `stats.json`; today's numbers and a 7-day bar chart in Settings → Timer; can be cleared |
+| Sound and quiet hours | Volume 0-100, optional custom audio file (mp3 / wav / ogg / m4a / aac / flac, max 5 MB); quiet hours only show notifications, no sound, midnight-crossing ranges supported |
+| World clocks and countdown | Show other time zones (IANA names) and days until a date in clock mode (0 = today, past dates show days elapsed) |
+| AI 智能增强 | Use natural language in Settings → AI 智能增强 to set the timer, pomodoro, world clocks, countdown or switch modes; strict category choice with polling retries, then a DSL plan is validated, reviewed and authorized before running. Three modes: fast / standard / precise; built-in free Spark lite model by default, or your own OpenAI-compatible endpoint; plain text only, no images |
+| Action history and undo | Every confirmed run is recorded in `ai-history.json`; Settings shows the latest 10 entries with time, mode, instruction summary, message summary and status. One click undo restores previous settings and timer defaults, resets timer progress, and restarts runs that were active |
+| Tray and hotkeys | Tray menu: show / hide, switch mode, start / pause, settings, quit; default hotkeys `Ctrl+Alt+T` and `Ctrl+Alt+P`, configurable |
+| Data and backup | Start with Windows, daily backup (keep 10), zip export / import, movable data folder, disk usage, clear WebView cache |
+| About | Version, changelog, update check, tip jar QR codes, other projects |
+
+## Screenshots
+
+<div align="center">
 
 ![Clock widget](docs/screenshots/clock.png)
 
@@ -8,30 +55,7 @@ A desktop clock widget with a timer and a pomodoro timer. Portable Windows exe, 
 
 ![Settings](docs/screenshots/settings.png)
 
-## Download
-
-| Version | File | How |
-|---|---|---|
-| Latest | [DeskClock_0.1.0_win64_portable.zip](https://github.com/jugu513/desk-clock/releases/latest/download/DeskClock_0.1.0_win64_portable.zip) | Unzip, double-click `DeskClock.exe` |
-
-Also available on [Releases](https://github.com/jugu513/desk-clock/releases). `SHA256SUMS.txt` contains the checksum.
-
-Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most Windows 10).
-
-## Features
-
-- Borderless, transparent, always-on-top clock widget; draggable, remembers position and width, handles multiple monitors and high DPI
-- 24 / 12-hour time, optional seconds, date, weekday, lunar date; three styles (card / plain / minimal), seven color schemes, adjustable opacity and font size
-- Timer: hour / minute / second input, 1 / 3 / 5 / 10 / 25 minute presets, start / pause / resume / reset, Windows notification and sound at the end
-- Pomodoro: 25 min work / 5 min break / 4 rounds by default, configurable; switches between work and break automatically, shows current round and remaining time; name the current task
-- Resume across restarts: timer and pomodoro progress is written to `session.json`; unfinished runs continue after restart, runs that already ended are finished and notify once
-- Pomodoro stats: completed rounds and focus minutes per day in `stats.json`; today's numbers and a 7-day bar chart in Settings → Timer; can be cleared
-- Sound: volume 0-100, optional custom audio file (mp3 / wav / ogg / m4a / aac / flac, max 5 MB); quiet hours only show notifications, no sound, midnight-crossing ranges supported
-- World clocks and countdown: show other time zones (IANA names) and days until a date in clock mode (0 = today, past dates show days elapsed)
-- AI 智能增强: use natural language in Settings → AI 智能增强 to set the timer, pomodoro, world clocks, countdown or switch modes; it produces a DSL plan, reviews and authorizes it, and runs only after you confirm. Three modes: fast (one round), standard (one review round, default), precise (multi-round review until approved). Defaults to the built-in Spark lite model (shared config with Beifeng and WeRead Personal) and can use your own OpenAI-compatible endpoint; plain text only, no images
-- Tray menu and global hotkeys: show / hide widget, switch mode, start / pause, settings, quit
-- Start with Windows, daily backup (keep 10), zip export / import, movable data folder, disk usage, clear WebView cache
-- About page: version, changelog, update check, tip jar QR codes, other projects
+</div>
 
 ## Usage
 
@@ -43,7 +67,7 @@ Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most W
 6. Default hotkeys: `Ctrl+Alt+T` show / hide widget, `Ctrl+Alt+P` start / pause pomodoro. Change them in Settings → General.
 7. Settings → Appearance: style, color, opacity, font size, 24 / 12-hour format, seconds / date / weekday / lunar toggles, world clocks (label + IANA time zone, up to 8) and countdown (label + date). Settings → Timer: pomodoro durations, rounds, current task, notifications, sound, volume, custom sound file, quiet hours, and pomodoro stats.
 8. Unfinished timer / pomodoro runs are saved to `session.json` on exit and resumed on the next start. If a run ended while the app was closed, it is finished and one notification is shown on startup.
-9. Settings → AI 智能增强: toggle it on, pick fast / standard / precise and save; type an instruction in the smart command box, click generate plan to see the DSL plan and review, then confirm to run.
+9. Settings → AI 智能增强: toggle it on, pick fast / standard / precise and save; type an instruction in the smart command box, click generate plan to see the chosen category, DSL plan, review and rounds, then confirm to run. Confirmed runs appear under action history and can be undone with one click.
 
 ## Data
 
@@ -54,11 +78,12 @@ Default: `C:\Users\<user>\AppData\Roaming\桌面时钟\`:
   settings.json     all settings and widget position (including AI 智能增强 config)
   session.json      unfinished timer / pomodoro progress
   stats.json        pomodoro rounds and focus minutes per day
+  ai-history.json   AI action history and undo snapshots (max 100 entries)
   backups\          daily backup zips, keep the latest 10
   logs\             startup log
 ```
 
-Nothing leaves your machine except the update check on the About page (GitHub Releases API) and AI 智能增强 requests, which send your instruction and a short state summary to the AI endpoint (built-in Spark by default, or your own). The AI key is stored only in local `settings.json` and is excluded from backups and exports; AI 智能增强 is plain text only and does not read images. Change the data folder in Settings → Data. Export / import zip, manual backup, cache cleanup and usage stats are on the same page. A custom sound keeps only the file path, not a copy; if the file is moved or deleted, the default sound is used.
+Nothing leaves your machine except the update check on the About page (GitHub Releases API) and AI 智能增强 requests, which send your instruction and a short state summary to the AI endpoint (built-in Spark by default, or your own). The AI key is stored only in local `settings.json` and is excluded from backups and exports; `ai-history.json` undo snapshots contain only settings and timer state, never the key. AI 智能增强 is plain text only and does not read images. Backups and exports include `ai-history.json`; importing does not overwrite existing history. Change the data folder in Settings → Data. Export / import zip, manual backup, cache cleanup and usage stats are on the same page. A custom sound keeps only the file path, not a copy; if the file is moved or deleted, the default sound is used.
 
 ## Tip jar
 

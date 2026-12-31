@@ -9,6 +9,7 @@ interface MockStore {
   settings: T.Settings;
   visible: boolean;
   stats: T.Stats;
+  aiHistory: T.AiHistoryEntry[];
 }
 
 const listeners = new Map<string, Set<(p: any) => void>>();
@@ -104,12 +105,13 @@ function load(): MockStore {
         settings: merged,
         visible: parsed.visible !== false,
         stats: parsed.stats && parsed.stats.days ? parsed.stats : { days: {} },
+        aiHistory: Array.isArray(parsed.aiHistory) ? parsed.aiHistory : [],
       };
     }
   } catch {
     /* ignore */
   }
-  const s: MockStore = { settings: defaultSettings(), visible: true, stats: { days: {} } };
+  const s: MockStore = { settings: defaultSettings(), visible: true, stats: { days: {} }, aiHistory: [] };
   save(s);
   return s;
 }
@@ -371,8 +373,10 @@ function mockDurationFromText(text: string): string {
 function mockAiPlan(instruction: string, ai: T.AiSettings): T.AiPlan {
   const text = instruction.trim();
   const mode = normalizeAiMode(ai.mode);
+  let choice = "timer";
   let plan = "timer 25m";
   if (/番茄|专注/.test(text)) {
+    choice = "pomodoro";
     const taskMatch = /任务[：:是为]?\s*([^\s，。,；;]+)/.exec(text);
     const task = (taskMatch ? taskMatch[1] : "专注").slice(0, 40);
     const lines = [`pomodoro work=25 break=5 rounds=4 task="${task}"`];
@@ -382,19 +386,28 @@ function mockAiPlan(instruction: string, ai: T.AiSettings): T.AiPlan {
     }
     plan = lines.join("\n");
   } else if (/清空.*世界时钟|清除.*世界时钟/.test(text)) {
+    choice = "world";
     plan = "world_clear";
   } else if (/世界时钟|时区/.test(text) || Object.keys(AI_CITY_TZ).some((c) => text.includes(c))) {
+    choice = "world";
     const cities = Object.keys(AI_CITY_TZ).filter((c) => text.includes(c));
     const picked = cities.length ? cities : ["东京"];
     plan = picked.map((c) => `world_add "${c}" tz="${AI_CITY_TZ[c]}"`).join("\n");
   } else if (/倒数|倒数日|还有几天|还有多少天/.test(text)) {
+    choice = "countdown";
     const dateMatch = /(\d{4}-\d{1,2}-\d{1,2})/.exec(text);
     const date = dateMatch ? dateMatch[1] : "2027-02-06";
     const label = text.includes("春节") ? "春节" : text.includes("元旦") ? "元旦" : "目标日";
     plan = `countdown "${label}" date="${date}"`;
+  } else if (/切换|模式/.test(text)) {
+    choice = "mode";
+    const target = /番茄|专注/.test(text) ? "pomodoro" : /计时|定时/.test(text) ? "timer" : "clock";
+    plan = `mode ${target}`;
   } else if (/计时|定时|分钟|小时|秒/.test(text)) {
+    choice = "timer";
     plan = `timer ${mockDurationFromText(text)}`;
   } else {
+    choice = "timer";
     plan = "timer 25m";
   }
   const review =
@@ -404,7 +417,13 @@ function mockAiPlan(instruction: string, ai: T.AiSettings): T.AiPlan {
         ? "精准模式：多轮复核通过，计划符合需求，操作和参数完整。"
         : "标准模式：复核通过，计划符合需求，操作和参数完整。";
   const rounds = mode === "fast" ? 1 : mode === "precise" ? 3 : 2;
-  return { mode, plan, review, authorized: true, rounds };
+  return { mode, plan, review, authorized: true, rounds, choice };
+}
+
+function mockLocalTime(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 function dslTokens(line: string): string[] {
@@ -731,11 +750,34 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       return mockAiPlan(instruction, s.settings.ai);
     }
     case "ai_apply_clock": {
-      const lines = String(args.plan || "")
+      const planArg = args.plan;
+      const planText = typeof planArg === "string" ? planArg : String(planArg?.plan || "");
+      const planMeta: Partial<T.AiPlan> = typeof planArg === "string" ? {} : planArg || {};
+      const lines = planText
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter((l) => l && !l.startsWith("#"));
       if (!lines.length) throw new Error("计划里没有可执行的操作");
+      const undoData = {
+        mode: s.settings.mode,
+        timer_h: s.settings.timer_h,
+        timer_m: s.settings.timer_m,
+        timer_s: s.settings.timer_s,
+        pomodoro_work_min: s.settings.pomodoro_work_min,
+        pomodoro_break_min: s.settings.pomodoro_break_min,
+        pomodoro_rounds: s.settings.pomodoro_rounds,
+        pomo_task: s.settings.pomo_task,
+        world_clocks: JSON.parse(JSON.stringify(s.settings.world_clocks || [])),
+        countdown: { ...s.settings.countdown },
+        timer: {
+          mode: e.mode,
+          timer_running: e.timer_running,
+          timer_started: e.timer_started,
+          pomo_running: e.pomo_running,
+          pomo_started: e.pomo_started,
+          pomo_task: s.settings.pomo_task,
+        },
+      };
       const messages: string[] = [];
       let settingsChanged = false;
       for (const line of lines) {
@@ -925,12 +967,101 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         }
       }
       if (settingsChanged) {
-        save(s);
         applySettings(s.settings);
-        emit("settings-changed", s.settings);
       }
+      const historyId = `h-${Date.now()}`;
+      const entry: T.AiHistoryEntry = {
+        id: historyId,
+        at: mockLocalTime(),
+        instruction: String(args.instruction || "").trim().slice(0, 500),
+        mode: String(planMeta.mode || s.settings.ai.mode || "standard"),
+        plan: planText,
+        review: String(planMeta.review || ""),
+        authorized: planMeta.authorized !== false,
+        rounds: Number(planMeta.rounds) || 0,
+        choice: String(planMeta.choice || ""),
+        messages: messages.slice(),
+        undoable: true,
+        undone: false,
+        undo_note: "",
+        undo_data: JSON.stringify(undoData),
+      };
+      s.aiHistory = [entry, ...(s.aiHistory || [])].slice(0, 100);
+      save(s);
+      if (settingsChanged) emit("settings-changed", s.settings);
       pushState();
-      return { messages } satisfies T.AiApplyResult;
+      return { messages, history_id: historyId } satisfies T.AiApplyResult;
+    }
+    case "ai_history_list":
+      return (s.aiHistory || []).slice() satisfies T.AiHistoryEntry[];
+    case "ai_history_undo": {
+      const id = String(args.id || "");
+      const list = s.aiHistory || [];
+      const entry = list.find((x) => x.id === id);
+      if (!entry) throw new Error("找不到这条操作记录");
+      if (!entry.undoable) throw new Error("这条记录不支持撤回");
+      if (entry.undone) throw new Error("这条记录已经撤回过了");
+      let undo: any;
+      try {
+        undo = JSON.parse(entry.undo_data || "{}");
+      } catch {
+        throw new Error("撤回数据损坏，无法撤回");
+      }
+      s.settings.mode = undo.mode === "timer" || undo.mode === "pomodoro" ? undo.mode : "clock";
+      s.settings.timer_h = Math.min(99, Math.max(0, Number(undo.timer_h) || 0));
+      s.settings.timer_m = Math.min(59, Math.max(0, Number(undo.timer_m) || 0));
+      s.settings.timer_s = Math.min(59, Math.max(0, Number(undo.timer_s) || 0));
+      s.settings.pomodoro_work_min = Math.min(180, Math.max(1, Number(undo.pomodoro_work_min) || 25));
+      s.settings.pomodoro_break_min = Math.min(60, Math.max(1, Number(undo.pomodoro_break_min) || 5));
+      s.settings.pomodoro_rounds = Math.min(12, Math.max(1, Number(undo.pomodoro_rounds) || 4));
+      s.settings.pomo_task = String(undo.pomo_task || "").trim().slice(0, 40);
+      s.settings.world_clocks = Array.isArray(undo.world_clocks)
+        ? undo.world_clocks
+            .filter((w: any) => w && String(w.tz || "").trim())
+            .slice(0, 8)
+            .map((w: any) => ({ label: String(w.label || "").trim(), tz: String(w.tz).trim() }))
+        : [];
+      s.settings.countdown = {
+        enabled: !!undo.countdown?.enabled,
+        label: String(undo.countdown?.label || "").trim().slice(0, 24),
+        date: String(undo.countdown?.date || "").trim(),
+      };
+      e.mode = s.settings.mode;
+      applySettings(s.settings);
+      e.timer_total_ms = Math.max(1000, timerMs(s.settings.timer_h, s.settings.timer_m, s.settings.timer_s));
+      e.timer_remaining_ms = e.timer_total_ms;
+      e.timer_running = false;
+      e.timer_started = false;
+      e.timer_end_ms = null;
+      e.pomo_round = 1;
+      e.pomo_phase = "work";
+      e.pomo_remaining_ms = e.pomo_work_ms;
+      e.pomo_running = false;
+      e.pomo_started = false;
+      e.pomo_end_ms = null;
+      e.pomo_done = false;
+      const wasTimerRunning = !!undo.timer?.timer_running;
+      const wasPomoRunning = !!undo.timer?.pomo_running;
+      const now = Date.now();
+      if (wasTimerRunning) {
+        e.timer_running = true;
+        e.timer_started = true;
+        e.timer_end_ms = now + e.timer_remaining_ms;
+      }
+      if (wasPomoRunning) {
+        e.pomo_running = true;
+        e.pomo_started = true;
+        e.pomo_done = false;
+        e.pomo_end_ms = now + e.pomo_remaining_ms;
+      }
+      let msg = "已撤回：设置已恢复，计时进度已重置";
+      if (wasTimerRunning || wasPomoRunning) msg += "，运行中的计时 / 番茄已重新开始";
+      entry.undone = true;
+      entry.undo_note = msg;
+      save(s);
+      emit("settings-changed", s.settings);
+      pushState();
+      return msg;
     }
     case "quit_app":
     case "uninstall_app":
