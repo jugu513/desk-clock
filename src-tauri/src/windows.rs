@@ -8,12 +8,21 @@ pub const WIDGET_DEFAULT_W: f64 = 300.0;
 pub const WIDGET_MIN_W: f64 = 200.0;
 pub const WIDGET_MIN_H: f64 = 100.0;
 
-/// 各模式下的推荐高度（逻辑像素）
-pub fn mode_height(mode: &str) -> f64 {
+/// 各模式下的推荐高度（逻辑像素）；时钟模式按世界时钟 / 倒数日是否显示加高
+pub fn mode_height(mode: &str, settings: &Settings) -> f64 {
     match mode {
         "timer" => 236.0,
-        "pomodoro" => 200.0,
-        _ => 140.0,
+        "pomodoro" => 252.0,
+        _ => {
+            let mut h = 140.0;
+            if !settings.world_clocks.is_empty() {
+                h += 24.0;
+            }
+            if settings.countdown.enabled && !settings.countdown.date.is_empty() {
+                h += 24.0;
+            }
+            h
+        }
     }
 }
 
@@ -124,7 +133,7 @@ pub fn create_widget_window(app: &AppHandle, settings: &Settings) -> Result<(), 
     let (x, y, w, h) = clamp_rect(
         app,
         settings.widget_window.as_ref(),
-        (WIDGET_DEFAULT_W, mode_height(&settings.mode)),
+        (WIDGET_DEFAULT_W, mode_height(&settings.mode, settings)),
         (WIDGET_MIN_W, WIDGET_MIN_H),
         &settings.mode,
     );
@@ -198,7 +207,7 @@ pub fn hide_widget(app: &AppHandle) {
 }
 
 /// 切换模式时按推荐高度调整挂件窗口高度，保持宽度与位置，并写回设置。
-pub fn apply_mode_height(app: &AppHandle, mode: &str) {
+pub fn apply_mode_height(app: &AppHandle, mode: &str, settings: &Settings) {
     let Some(win) = app.get_webview_window(WIDGET_LABEL) else {
         return;
     };
@@ -210,7 +219,7 @@ pub fn apply_mode_height(app: &AppHandle, mode: &str) {
     };
     let mon = win.current_monitor().ok().flatten();
     let scale = mon.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
-    let new_h = (mode_height(mode) * scale).round() as u32;
+    let new_h = (mode_height(mode, settings) * scale).round() as u32;
     let mut y = pos.y;
     if let Some(m) = &mon {
         let (mx, my, mw, mh) = work_area_of(m);

@@ -1,5 +1,7 @@
 use crate::models::*;
 use crate::paths;
+use crate::stats::Stats;
+use crate::timer::SessionState;
 use chrono::{DateTime, Local, SecondsFormat};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -145,6 +147,43 @@ impl Store {
         self.root_dir.join("settings.json")
     }
 
+    pub fn session_path(&self) -> PathBuf {
+        self.data_dir.join("session.json")
+    }
+
+    pub fn stats_path(&self) -> PathBuf {
+        self.data_dir.join("stats.json")
+    }
+
+    /// 读取上次退出时的计时 / 番茄会话；文件不存在或损坏返回 None
+    pub fn load_session(&self) -> Option<SessionState> {
+        read_json(&self.session_path())
+    }
+
+    pub fn save_session(&self, session: &SessionState) -> Result<(), String> {
+        write_json(&self.session_path(), session)
+    }
+
+    pub fn load_stats(&self) -> Stats {
+        read_json(&self.stats_path()).unwrap_or_default()
+    }
+
+    pub fn save_stats(&self, stats: &Stats) -> Result<(), String> {
+        write_json(&self.stats_path(), stats)
+    }
+
+    /// 记一次完成的番茄工作阶段，返回更新后的统计
+    pub fn record_work(&mut self, date: &str, minutes: u32) -> Result<Stats, String> {
+        let mut stats = self.load_stats();
+        stats.record_work(date, minutes);
+        self.save_stats(&stats)?;
+        Ok(stats)
+    }
+
+    pub fn clear_stats(&mut self) -> Result<(), String> {
+        self.save_stats(&Stats::default())
+    }
+
     pub fn backups_dir(&self) -> PathBuf {
         self.data_dir.join("backups")
     }
@@ -180,6 +219,28 @@ impl Store {
         s.pomodoro_work_min = s.pomodoro_work_min.clamp(1, 180);
         s.pomodoro_break_min = s.pomodoro_break_min.clamp(1, 60);
         s.pomodoro_rounds = s.pomodoro_rounds.clamp(1, 12);
+        s.pomo_task = truncate_chars(&s.pomo_task, MAX_POMO_TASK_CHARS);
+        s.sound_file = s.sound_file.trim().to_string();
+        s.volume = s.volume.min(100);
+        s.quiet_start = normalize_hhmm(&s.quiet_start);
+        s.quiet_end = normalize_hhmm(&s.quiet_end);
+        s.world_clocks = s
+            .world_clocks
+            .into_iter()
+            .filter_map(|w| {
+                let tz = w.tz.trim().to_string();
+                if tz.is_empty() {
+                    return None;
+                }
+                Some(WorldClock {
+                    label: truncate_chars(&w.label, 24),
+                    tz,
+                })
+            })
+            .take(MAX_WORLD_CLOCKS)
+            .collect();
+        s.countdown.label = truncate_chars(&s.countdown.label, 24);
+        s.countdown.date = normalize_date(&s.countdown.date);
         s.backup_keep = s.backup_keep.clamp(1, 100);
         s.mode = valid_mode(&s.mode);
         for hk in [&mut s.hotkey_toggle, &mut s.hotkey_pomodoro] {
@@ -217,6 +278,12 @@ impl Store {
         Ok(self.settings.clone())
     }
 
+    pub fn set_pomo_task(&mut self, task: &str) -> Result<Settings, String> {
+        self.settings.pomo_task = truncate_chars(task, MAX_POMO_TASK_CHARS);
+        self.save_settings_file()?;
+        Ok(self.settings.clone())
+    }
+
     pub fn set_data_dir(&mut self, new_dir: &str) -> Result<Settings, String> {
         let trimmed = new_dir.trim();
         let target = if trimmed.is_empty() {
@@ -235,6 +302,9 @@ impl Store {
             return Err("目标文件夹不是空的，请选一个空文件夹".into());
         }
         move_path(&self.backups_dir(), &target.join("backups"))?;
+        for name in ["session.json", "stats.json"] {
+            move_path(&self.data_dir.join(name), &target.join(name))?;
+        }
         self.data_dir = target.clone();
         self.settings.data_dir = if target == self.root_dir {
             String::new()
@@ -560,10 +630,59 @@ mod tests {
     }
 
     #[test]
+    fn new_settings_sanitized() {
+        let (_dir, mut store) = new_store();
+        let mut s = store.settings.clone();
+        s.volume = 250;
+        s.sound_file = "  D:\\sounds\\bell.mp3  ".into();
+        s.quiet_start = "21:5".into();
+        s.quiet_end = "7:30".into();
+        s.pomo_task = "  写周报  ".into();
+        s.world_clocks = vec![
+            WorldClock { label: " 东京 ".into(), tz: " Asia/Tokyo ".into() },
+            WorldClock { label: "空".into(), tz: "   ".into() },
+            WorldClock { label: "".into(), tz: "Europe/London".into() },
+        ];
+        s.countdown = Countdown {
+            enabled: true,
+            label: "  发版 ".into(),
+            date: "2027-2-5".into(),
+        };
+        let saved = store.update_settings(s).unwrap();
+        assert_eq!(saved.volume, 100);
+        assert_eq!(saved.sound_file, "D:\\sounds\\bell.mp3");
+        assert_eq!(saved.quiet_start, "");
+        assert_eq!(saved.quiet_end, "07:30");
+        assert_eq!(saved.pomo_task, "写周报");
+        assert_eq!(saved.world_clocks.len(), 2);
+        assert_eq!(saved.world_clocks[0].label, "东京");
+        assert_eq!(saved.world_clocks[0].tz, "Asia/Tokyo");
+        assert_eq!(saved.world_clocks[1].tz, "Europe/London");
+        assert!(saved.countdown.enabled);
+        assert_eq!(saved.countdown.label, "发版");
+        assert_eq!(saved.countdown.date, "2027-02-05");
+
+        let mut bad_date = store.settings.clone();
+        bad_date.countdown.date = "2027-13-40".into();
+        bad_date.volume = 0;
+        let saved = store.update_settings(bad_date).unwrap();
+        assert_eq!(saved.countdown.date, "");
+        assert_eq!(saved.volume, 0);
+
+        // 任务名单独保存
+        let saved = store.set_pomo_task("  背单词  ").unwrap();
+        assert_eq!(saved.pomo_task, "背单词");
+        let reloaded = Store::load_at(store.root_dir.clone(), Some(store.data_dir.clone()));
+        assert_eq!(reloaded.settings.pomo_task, "背单词");
+    }
+
+    #[test]
     fn set_data_dir_moves_backups() {
         let (dir, mut store) = new_store();
         store.create_backup().unwrap();
         assert_eq!(store.backup_files().len(), 1);
+        store.save_session(&SessionState { mode: "timer".into(), ..Default::default() }).unwrap();
+        store.record_work("2027-01-01", 25).unwrap();
 
         let target = dir.path().join("custom-data");
         fs::create_dir_all(&target).unwrap();
@@ -572,6 +691,10 @@ mod tests {
         assert_eq!(store.data_dir, target);
         assert_eq!(store.backup_files().len(), 1);
         assert!(target.join("backups").is_dir());
+        assert!(target.join("session.json").is_file());
+        assert!(target.join("stats.json").is_file());
+        assert_eq!(store.load_session().unwrap().mode, "timer");
+        assert_eq!(store.load_stats().day("2027-01-01").rounds, 1);
 
         // 非空目录不允许
         let other = dir.path().join("other");

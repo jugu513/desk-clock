@@ -138,6 +138,45 @@ try {
   await page.waitForTimeout(150);
   check((await page.locator(".w-timer .t-remain").textContent()) === "00:02", "0 秒设定被拒绝");
 
+  // 勿扰时段：当前时间落在区间内只弹通知不响铃
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const hhmm = (mins) => `${pad2(Math.floor((mins % 1440) / 60))}:${pad2(mins % 60)}`;
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+  const quietStart = hhmm(nowMin + 1440 - 60);
+  const quietEnd = hhmm(nowMin + 60);
+  await page.evaluate(
+    ({ key, s, e }) => {
+      const raw = JSON.parse(localStorage.getItem(key) || "{}");
+      raw.settings.quiet_start = s;
+      raw.settings.quiet_end = e;
+      localStorage.setItem(key, JSON.stringify(raw));
+    },
+    { key: MOCK_KEY, s: quietStart, e: quietEnd },
+  );
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
+  await page.click('.w-timer [data-act="timer-toggle"]');
+  await page.waitForFunction(() => document.querySelector(".w-shell")?.getAttribute("data-last-event") === "timer_done", null, { timeout: 6000 });
+  check((await page.locator(".w-shell").getAttribute("data-last-quiet")) === "1", "勿扰时段内只弹通知不响铃");
+
+  // 清空勿扰时段后恢复正常响铃
+  await page.evaluate((key) => {
+    const raw = JSON.parse(localStorage.getItem(key) || "{}");
+    raw.settings.quiet_start = "";
+    raw.settings.quiet_end = "";
+    localStorage.setItem(key, JSON.stringify(raw));
+  }, MOCK_KEY);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
+  await page.fill(".in-h", "0");
+  await page.fill(".in-m", "0");
+  await page.fill(".in-s", "1");
+  await page.click('[data-act="timer-set"]');
+  await page.waitForTimeout(150);
+  await page.click('.w-timer [data-act="timer-toggle"]');
+  await page.waitForFunction(() => document.querySelector(".w-shell")?.getAttribute("data-last-event") === "timer_done", null, { timeout: 6000 });
+  check((await page.locator(".w-shell").getAttribute("data-last-quiet")) === "0", "清空勿扰时段后正常响铃");
+
   // ---------- 3. 番茄钟（预览加速：1 分钟 = 1 秒） ----------
   await page.evaluate((key) => {
     localStorage.setItem("deskclock-mock-pomo-seconds", "1");
@@ -154,32 +193,42 @@ try {
   check((await page.locator(".w-pomo .t-remain").textContent()) === "00:02", "番茄钟工作时长");
   check((await page.locator(".w-pomo .w-status").textContent()) === "第 1 / 2 轮 · 工作", "番茄钟显示轮次与阶段");
   check((await page.locator(".w-dots .dot").count()) === 2, "番茄钟轮次圆点");
+  check((await page.locator(".w-pomo-stats").textContent()) === "今日 0 轮 · 0 分钟", "番茄视图初始统计为 0");
+
+  // 给当前任务命名
+  await page.fill(".w-task-input", "写周报");
+  await page.press(".w-task-input", "Enter");
+  await page.waitForTimeout(220);
+  check((await readMock(page)).settings.pomo_task === "写周报", "番茄钟任务名写入设置");
+  check((await page.locator(".w-pomo .w-status").textContent()) === "第 1 / 2 轮 · 工作 · 写周报", "番茄视图显示任务名");
 
   await page.click('.w-pomo [data-act="pomo-toggle"]');
   await page.waitForFunction(() => document.querySelector(".w-shell")?.getAttribute("data-last-event") === "work_done", null, { timeout: 5000 });
-  check((await page.locator(".w-pomo .w-status").textContent()) === "第 1 / 2 轮 · 休息", "工作结束自动进入休息");
+  check((await page.locator(".w-pomo .w-status").textContent()) === "第 1 / 2 轮 · 休息 · 写周报", "工作结束自动进入休息");
   check((await page.locator(".w-pomo .t-remain").textContent()) === "00:01", "休息时长 1 秒");
+  check((await page.locator(".w-pomo-stats").textContent()) === "今日 1 轮 · 1 分钟", "完成工作阶段记一次统计");
   await page.waitForFunction(() => document.querySelector(".w-shell")?.getAttribute("data-last-event") === "break_done", null, { timeout: 4000 });
-  check((await page.locator(".w-pomo .w-status").textContent()) === "第 2 / 2 轮 · 工作", "休息结束自动进入下一轮");
+  check((await page.locator(".w-pomo .w-status").textContent()) === "第 2 / 2 轮 · 工作 · 写周报", "休息结束自动进入下一轮");
   await page.waitForFunction(() => document.querySelector(".w-shell")?.getAttribute("data-last-event") === "work_done", null, { timeout: 5000 });
-  check((await page.locator(".w-pomo .w-status").textContent()) === "第 2 / 2 轮 · 休息", "第二轮工作结束进入休息");
+  check((await page.locator(".w-pomo .w-status").textContent()) === "第 2 / 2 轮 · 休息 · 写周报", "第二轮工作结束进入休息");
+  check((await page.locator(".w-pomo-stats").textContent()) === "今日 2 轮 · 2 分钟", "第二轮工作再记一次统计");
   await page.waitForFunction(() => document.querySelector(".w-shell")?.getAttribute("data-last-event") === "pomodoro_done", null, { timeout: 4000 });
-  check((await page.locator(".w-pomo .w-status").textContent()) === "全部完成，休息一下", "全部轮次完成");
+  check((await page.locator(".w-pomo .w-status").textContent()) === "全部完成，休息一下 · 写周报", "全部轮次完成");
   check((await page.locator('.w-pomo [data-act="pomo-toggle"] .lbl').textContent()) === "开始", "完成后按钮回到开始");
 
   await page.click('.w-pomo [data-act="pomo-reset"]');
   await page.waitForTimeout(180);
-  check((await page.locator(".w-pomo .w-status").textContent()) === "第 1 / 2 轮 · 工作", "重置回到第一轮");
+  check((await page.locator(".w-pomo .w-status").textContent()) === "第 1 / 2 轮 · 工作 · 写周报", "重置回到第一轮");
   await page.click('.w-pomo [data-act="pomo-toggle"]');
   await page.click('.w-pomo [data-act="pomo-toggle"]');
   await page.waitForTimeout(180);
   check((await page.locator('.w-pomo [data-act="pomo-toggle"] .lbl').textContent()) === "继续", "番茄钟可暂停");
   await page.click('.w-pomo [data-act="pomo-skip"]');
   await page.waitForTimeout(180);
-  check((await page.locator(".w-pomo .w-status").textContent()) === "第 1 / 2 轮 · 休息", "跳过工作进入休息");
+  check((await page.locator(".w-pomo .w-status").textContent()) === "第 1 / 2 轮 · 休息 · 写周报", "跳过工作进入休息");
   await page.click('.w-pomo [data-act="pomo-skip"]');
   await page.waitForTimeout(180);
-  check((await page.locator(".w-pomo .w-status").textContent()) === "第 2 / 2 轮 · 工作", "跳过休息进入下一轮");
+  check((await page.locator(".w-pomo .w-status").textContent()) === "第 2 / 2 轮 · 工作 · 写周报", "跳过休息进入下一轮");
   await page.click('.w-pomo [data-act="pomo-reset"]');
 
   // 恢复默认设置，准备设置页测试
@@ -194,6 +243,13 @@ try {
     raw.settings.timer_m = 5;
     raw.settings.timer_s = 0;
     raw.settings.mode = "clock";
+    raw.settings.pomo_task = "";
+    raw.settings.quiet_start = "22:00";
+    raw.settings.quiet_end = "08:00";
+    raw.settings.volume = 70;
+    raw.settings.sound_file = "";
+    raw.settings.world_clocks = [];
+    raw.settings.countdown = { enabled: false, label: "", date: "" };
     localStorage.setItem(key, JSON.stringify(raw));
   }, MOCK_KEY);
   await page.reload();
@@ -258,6 +314,32 @@ try {
   check(changed.show_seconds === false, "关闭秒显示");
   check(changed.show_lunar === true, "开启农历");
 
+  // 世界时钟与倒数日
+  await settings.click("#add-wc");
+  await settings.waitForTimeout(260);
+  check((await settings.locator(".wc-row").count()) === 1, "添加一个世界时钟");
+  await settings.locator(".wc-label").fill("伦敦");
+  await settings.locator(".wc-label").press("Tab");
+  await settings.waitForTimeout(260);
+  await settings.locator(".wc-tz").fill("Europe/London");
+  await settings.locator(".wc-tz").press("Tab");
+  await settings.waitForTimeout(260);
+  const wcSaved = (await readMock(settings)).settings.world_clocks;
+  check(wcSaved.length === 1 && wcSaved[0].label === "伦敦" && wcSaved[0].tz === "Europe/London", "世界时钟名称与时区保存");
+  await settings.click("#set-countdown-enabled");
+  await settings.waitForTimeout(220);
+  await settings.locator("#set-countdown-label").fill("发版");
+  await settings.locator("#set-countdown-label").press("Tab");
+  await settings.waitForTimeout(260);
+  const future = new Date();
+  future.setDate(future.getDate() + 10);
+  const futureDate = `${future.getFullYear()}-${pad2(future.getMonth() + 1)}-${pad2(future.getDate())}`;
+  await settings.locator("#set-countdown-date").fill(futureDate);
+  await settings.locator("#set-countdown-date").press("Tab");
+  await settings.waitForTimeout(260);
+  const cdSaved = (await readMock(settings)).settings.countdown;
+  check(cdSaved.enabled === true && cdSaved.label === "发版" && cdSaved.date === futureDate, "倒数日设置保存");
+
   // 挂件重新加载后应用这些设置
   await page.reload();
   await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
@@ -268,6 +350,13 @@ try {
   check(await page.locator(".w-clock .t-sec").evaluate((el) => el.classList.contains("hidden")), "关闭秒后隐藏秒");
   check(!(await page.locator(".w-clock .t-suffix").evaluate((el) => el.classList.contains("hidden"))), "12 小时制显示上午/下午");
   check(((await page.locator(".w-date").textContent()) || "").includes("农历"), "挂件显示农历");
+  const worldText = (await page.locator(".w-world").textContent()) || "";
+  check(
+    /伦敦 \d{2}:\d{2}/.test(worldText) && !(await page.locator(".w-world").evaluate((el) => el.classList.contains("hidden"))),
+    `挂件显示世界时钟（${worldText}）`,
+  );
+  const cdText = (await page.locator(".w-countdown").textContent()) || "";
+  check(cdText === "发版 · 还有 10 天", `挂件显示倒数日（${cdText}）`);
 
   // 恢复默认外观
   await settings.click('[data-style="card"]');
@@ -305,6 +394,42 @@ try {
   check((await readMock(settings)).settings.sound === false, "关闭提示音");
   await settings.click("#set-sound");
   await settings.waitForTimeout(200);
+
+  // 音量、自定义提示音、勿扰时段
+  await setRange(settings, "#set-volume", 40);
+  await settings.waitForTimeout(260);
+  check((await readMock(settings)).settings.volume === 40, "音量调整写入");
+  await settings.locator("#set-sound-file").fill("D:\\sounds\\bell.mp3");
+  await settings.locator("#set-sound-file").press("Tab");
+  await settings.waitForTimeout(260);
+  check((await readMock(settings)).settings.sound_file === "D:\\sounds\\bell.mp3", "自定义提示音路径写入");
+  await settings.click("#clear-sound");
+  await settings.waitForTimeout(260);
+  check((await readMock(settings)).settings.sound_file === "", "清除自定义提示音");
+  await settings.locator("#set-quiet-start").fill("23:00");
+  await settings.locator("#set-quiet-start").press("Tab");
+  await settings.waitForTimeout(260);
+  await settings.locator("#set-quiet-end").fill("07:00");
+  await settings.locator("#set-quiet-end").press("Tab");
+  await settings.waitForTimeout(260);
+  const quietSaved = (await readMock(settings)).settings;
+  check(quietSaved.quiet_start === "23:00" && quietSaved.quiet_end === "07:00", "勿扰时段写入");
+
+  // 番茄统计与当前任务
+  check(((await settings.locator("#stat-today-rounds").textContent()) || "").includes("2 轮"), "统计显示今日完成轮数");
+  check(((await settings.locator("#stat-today-minutes").textContent()) || "").includes("2 分钟"), "统计显示今日专注分钟");
+  check((await settings.locator(".bars .bar-col").count()) === 7, "统计显示最近 7 天柱状图");
+  await settings.locator("#set-pomo-task").fill("背单词");
+  await settings.locator("#set-pomo-task").press("Tab");
+  await settings.waitForTimeout(260);
+  check((await readMock(settings)).settings.pomo_task === "背单词", "设置页保存当前任务");
+  await settings.click("#clear-stats");
+  await settings.waitForSelector(".modal-box");
+  await settings.click('.modal-box [data-v="1"]');
+  await settings.waitForTimeout(320);
+  check(Object.keys((await readMock(settings)).stats.days).length === 0, "清空番茄统计");
+  check(((await settings.locator("#stat-today-rounds").textContent()) || "").includes("0 轮"), "清空后今日轮数归零");
+
   // 恢复
   await settings.locator("#set-work").fill("25");
   await settings.locator("#set-work").press("Tab");
@@ -314,6 +439,17 @@ try {
   await settings.waitForTimeout(220);
   await settings.locator("#set-rounds").fill("4");
   await settings.locator("#set-rounds").press("Tab");
+  await settings.waitForTimeout(220);
+  await settings.locator("#set-pomo-task").fill("");
+  await settings.locator("#set-pomo-task").press("Tab");
+  await settings.waitForTimeout(220);
+  await setRange(settings, "#set-volume", 70);
+  await settings.waitForTimeout(220);
+  await settings.locator("#set-quiet-start").fill("22:00");
+  await settings.locator("#set-quiet-start").press("Tab");
+  await settings.waitForTimeout(220);
+  await settings.locator("#set-quiet-end").fill("08:00");
+  await settings.locator("#set-quiet-end").press("Tab");
   await settings.waitForTimeout(220);
 
   // 数据
@@ -365,7 +501,7 @@ try {
   await shot.waitForTimeout(250);
   await shot.screenshot({ path: join(SHOTS, "timer.png"), omitBackground: true });
 
-  await shot.setViewportSize({ width: 340, height: 214 });
+  await shot.setViewportSize({ width: 340, height: 260 });
   await shot.click('.w-bar [data-act="mode"][data-mode="pomodoro"]');
   await shot.waitForSelector(".w-pomo:not(.hidden)");
   await shot.waitForTimeout(250);

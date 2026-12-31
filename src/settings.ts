@@ -1,14 +1,38 @@
 import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION, CHANGELOG, OTHER_WORKS, RELEASES_API, RELEASES_PAGE } from "./config";
+import { recentDays, todayKey } from "./extra";
+import { previewSound } from "./sound";
 import { applyAppTheme, WIDGET_COLORS } from "./theme";
-import type { DataUsage, Settings } from "./types";
+import type { DataUsage, Settings, Stats, WorldClock } from "./types";
 import { $, escapeHtml, formatBytes, formatDateTime, iconSvg, modalConfirm, toast } from "./ui";
 import { windowReady } from "./win";
 
 type STab = "general" | "appearance" | "timer" | "data" | "about";
 
+const TIMEZONES = [
+  "Asia/Shanghai",
+  "Asia/Hong_Kong",
+  "Asia/Tokyo",
+  "Asia/Seoul",
+  "Asia/Singapore",
+  "Asia/Dubai",
+  "Europe/London",
+  "Europe/Paris",
+  "Europe/Berlin",
+  "Europe/Moscow",
+  "America/New_York",
+  "America/Chicago",
+  "America/Los_Angeles",
+  "America/Toronto",
+  "America/Sao_Paulo",
+  "Australia/Sydney",
+  "Pacific/Auckland",
+  "UTC",
+];
+
 export async function mountSettings(root: HTMLElement, label: string): Promise<void> {
   let settings: Settings | null = null;
+  let stats: Stats = { days: {} };
   let usage: DataUsage | null = null;
   let tab: STab = "general";
   let hotkeyErrors: string[] = [];
@@ -34,6 +58,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   async function load(): Promise<void> {
     const boot = await api.bootstrap();
     settings = boot.settings;
+    stats = boot.stats || { days: {} };
     applyAppTheme(settings.theme);
     hotkeyErrors = await api.getHotkeyErrors().catch(() => []);
     usage = await api.dataUsage().catch(() => null);
@@ -133,6 +158,66 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <label class="check"><input type="checkbox" id="set-date" ${s.show_date ? "checked" : ""} /> 显示日期</label>
         <label class="check"><input type="checkbox" id="set-weekday" ${s.show_weekday ? "checked" : ""} /> 显示星期</label>
         <label class="check"><input type="checkbox" id="set-lunar" ${s.show_lunar ? "checked" : ""} /> 显示农历</label>
+      </div>
+      <div class="panel">
+        <h3>世界时钟</h3>
+        <p class="panel-sub">时钟模式下显示一行各地时间。时区填 IANA 名称，例如 Asia/Tokyo，最多 8 个。</p>
+        <div class="wc-list" id="wc-list">
+          ${s.world_clocks
+            .map(
+              (w, i) => `<div class="wc-row">
+            <input type="text" class="wc-label" maxlength="24" placeholder="显示名，如 东京" value="${escapeHtml(w.label)}" />
+            <input type="text" class="wc-tz" list="tz-options" placeholder="Asia/Tokyo" value="${escapeHtml(w.tz)}" />
+            <button class="btn btn-sm" data-wc-del="${i}">删除</button>
+          </div>`,
+            )
+            .join("")}
+        </div>
+        <datalist id="tz-options">${TIMEZONES.map((z) => `<option value="${z}"></option>`).join("")}</datalist>
+        <div class="row-actions"><button class="btn btn-sm" id="add-wc">添加</button></div>
+      </div>
+      <div class="panel">
+        <h3>倒数日</h3>
+        <label class="switch-row"><div><b>显示倒数日</b><span>时钟模式下显示距目标日期还有多少天，过期显示已过天数</span></div>
+          <input type="checkbox" id="set-countdown-enabled" ${s.countdown.enabled ? "checked" : ""} /></label>
+        <div class="form-grid" style="margin-top:12px">
+          <label>名称<input type="text" id="set-countdown-label" maxlength="24" placeholder="如 发版" value="${escapeHtml(s.countdown.label)}" /></label>
+          <label>目标日期<input type="date" id="set-countdown-date" value="${escapeHtml(s.countdown.date)}" /></label>
+        </div>
+      </div>`;
+  }
+
+  function readWorldClocks(): WorldClock[] {
+    return Array.from(content.querySelectorAll<HTMLElement>(".wc-row")).map((row) => ({
+      label: (row.querySelector(".wc-label") as HTMLInputElement).value.trim(),
+      tz: (row.querySelector(".wc-tz") as HTMLInputElement).value.trim(),
+    }));
+  }
+
+  function renderStatsPanel(): string {
+    const today = stats?.days?.[todayKey()] || { rounds: 0, minutes: 0 };
+    const bars = recentDays(stats, 7);
+    const max = Math.max(1, ...bars.map((b) => b.rounds));
+    return `
+      <div class="panel">
+        <h3>番茄统计</h3>
+        <div class="usage-grid">
+          <div><span>今日完成</span><b id="stat-today-rounds">${today.rounds} 轮</b></div>
+          <div><span>今日专注</span><b id="stat-today-minutes">${today.minutes} 分钟</b></div>
+        </div>
+        <div class="bars" id="stats-bars">
+          ${bars
+            .map(
+              (b) => `<div class="bar-col" title="${b.date} · ${b.rounds} 轮 · ${b.minutes} 分钟">
+            <div class="bar-track"><div class="bar-fill" style="height:${Math.round((b.rounds / max) * 100)}%"></div></div>
+            <span class="bar-val">${b.rounds}</span>
+            <span class="bar-label">${b.label}</span>
+          </div>`,
+            )
+            .join("")}
+        </div>
+        <p class="panel-sub" style="margin-top:10px">最近 7 天完成的轮数。每完成一个工作阶段记 1 轮，专注分钟按工作时长累加。</p>
+        <div class="row-actions"><button class="btn" id="clear-stats">清空统计</button></div>
       </div>`;
   }
 
@@ -146,15 +231,37 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <label>工作时长（分钟）<input type="number" id="set-work" min="1" max="180" value="${s.pomodoro_work_min}" /></label>
           <label>休息时长（分钟）<input type="number" id="set-break" min="1" max="60" value="${s.pomodoro_break_min}" /></label>
           <label>轮数<input type="number" id="set-rounds" min="1" max="12" value="${s.pomodoro_rounds}" /></label>
+          <label>当前任务<input type="text" id="set-pomo-task" maxlength="40" placeholder="可留空" value="${escapeHtml(s.pomo_task)}" /></label>
         </div>
-        <p class="panel-sub">一轮 = 工作 + 休息。工作结束自动进入休息，休息结束自动进入下一轮，全部完成后停止。</p>
+        <p class="panel-sub">一轮 = 工作 + 休息。工作结束自动进入休息，休息结束自动进入下一轮，全部完成后停止。当前任务会显示在挂件的番茄钟里。</p>
       </div>
+      ${renderStatsPanel()}
       <div class="panel">
         <h3>提醒</h3>
         <label class="switch-row"><div><b>系统通知</b><span>计时器结束、番茄钟切换时弹 Windows 通知</span></div>
           <input type="checkbox" id="set-notify" ${s.notify ? "checked" : ""} /></label>
-        <label class="switch-row"><div><b>提示音</b><span>程序自己合成提示音，不需要音频文件</span></div>
+        <label class="switch-row"><div><b>提示音</b><span>默认用程序合成的提示音，也可以选自己的音频文件</span></div>
           <input type="checkbox" id="set-sound" ${s.sound ? "checked" : ""} /></label>
+        <label class="range-row" style="margin-top:12px"><span>音量 <b id="vol-val">${s.volume}%</b></span>
+          <input type="range" id="set-volume" min="0" max="100" step="5" value="${s.volume}" /></label>
+        <div class="field-row" style="align-items:flex-start">
+          <span style="width:80px;padding-top:6px">自定义提示音</span>
+          <div style="flex:1;min-width:0">
+            <div class="row-input">
+              <input type="text" id="set-sound-file" placeholder="留空用默认提示音" value="${escapeHtml(s.sound_file)}" />
+              <button class="btn btn-sm" id="pick-sound">选择文件</button>
+              <button class="btn btn-sm" id="preview-sound">试听</button>
+              <button class="btn btn-sm" id="clear-sound">清除</button>
+            </div>
+            <p class="panel-sub" style="margin:6px 0 0">支持 mp3 / wav / ogg / m4a / aac / flac，单个文件不超过 5 MB。</p>
+          </div>
+        </div>
+        <h3 style="margin-top:16px">勿扰时段</h3>
+        <p class="panel-sub">时段内到点只弹通知，不响提示音。留空关闭；跨午夜也可以，比如 22:00 到 08:00。</p>
+        <div class="form-grid">
+          <label>开始<input type="time" id="set-quiet-start" value="${escapeHtml(s.quiet_start)}" /></label>
+          <label>结束<input type="time" id="set-quiet-end" value="${escapeHtml(s.quiet_end)}" /></label>
+        </div>
       </div>
       <div class="panel">
         <h3>计时器</h3>
@@ -354,7 +461,55 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       void api.openUrl(urlBtn.dataset.url);
       return;
     }
+    const wcDel = t.closest("[data-wc-del]") as HTMLElement | null;
+    if (wcDel?.dataset.wcDel) {
+      const idx = Number(wcDel.dataset.wcDel);
+      const next = (settings?.world_clocks || []).filter((_, i) => i !== idx);
+      void save({ world_clocks: next }, "已删除");
+      return;
+    }
     const id = t.id;
+    if (id === "add-wc") {
+      const list = settings?.world_clocks || [];
+      if (list.length >= 8) {
+        toast("最多 8 个世界时钟");
+        return;
+      }
+      void save({ world_clocks: [...list, { label: "东京", tz: "Asia/Tokyo" }] }, "已添加");
+      return;
+    }
+    if (id === "pick-sound") {
+      void (async () => {
+        const path = await api.pickSoundFile();
+        if (!path) return;
+        void save({ sound_file: path }, "已选择提示音");
+      })();
+      return;
+    }
+    if (id === "clear-sound") {
+      void save({ sound_file: "" }, "已清除自定义提示音");
+      return;
+    }
+    if (id === "preview-sound" && settings) {
+      const fileInput = document.getElementById("set-sound-file") as HTMLInputElement | null;
+      const path = fileInput ? fileInput.value.trim() : settings.sound_file;
+      void previewSound("timer_done", path, settings.volume);
+      return;
+    }
+    if (id === "clear-stats") {
+      void (async () => {
+        const ok = await modalConfirm({ title: "清空统计", message: "删除全部番茄钟统计记录，不能恢复。", confirmText: "清空", danger: true });
+        if (!ok) return;
+        try {
+          stats = await api.clearStats();
+          toast("统计已清空");
+          render();
+        } catch (err) {
+          toast(String(err));
+        }
+      })();
+      return;
+    }
     if (id === "save-hotkeys") {
       void save(
         {
@@ -474,6 +629,17 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     if (t.id === "set-lunar") void save({ show_lunar: t.checked });
     if (t.id === "set-notify") void save({ notify: t.checked });
     if (t.id === "set-sound") void save({ sound: t.checked });
+    if (t.id === "set-volume") void save({ volume: Math.min(100, Math.max(0, Number(t.value) || 0)) });
+    if (t.id === "set-sound-file") void save({ sound_file: t.value.trim() }, "已保存");
+    if (t.id === "set-quiet-start") void save({ quiet_start: t.value }, "已保存");
+    if (t.id === "set-quiet-end") void save({ quiet_end: t.value }, "已保存");
+    if (t.id === "set-pomo-task") void save({ pomo_task: t.value.trim() }, "已保存");
+    if (t.id === "set-countdown-enabled" && settings) void save({ countdown: { ...settings.countdown, enabled: t.checked } });
+    if (t.id === "set-countdown-label" && settings) void save({ countdown: { ...settings.countdown, label: t.value.trim() } }, "已保存");
+    if (t.id === "set-countdown-date" && settings) void save({ countdown: { ...settings.countdown, date: t.value } }, "已保存");
+    if (t.classList.contains("wc-label") || t.classList.contains("wc-tz")) {
+      void save({ world_clocks: readWorldClocks() }, "已保存");
+    }
     if (t.id === "set-font") void save({ font_size: Number(t.value) || 48 });
     if (t.id === "set-work") void save({ pomodoro_work_min: Math.min(180, Math.max(1, Number(t.value) || 25)) }, "已保存");
     if (t.id === "set-break") void save({ pomodoro_break_min: Math.min(60, Math.max(1, Number(t.value) || 5)) }, "已保存");
@@ -492,12 +658,20 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       const label = document.getElementById("font-val");
       if (label) label.textContent = `${t.value}px`;
     }
+    if (t.id === "set-volume") {
+      const label = document.getElementById("vol-val");
+      if (label) label.textContent = `${t.value}%`;
+      if (settings) settings.volume = Math.min(100, Math.max(0, Number(t.value) || 0));
+    }
   });
 
   root.addEventListener("pointerup", (e) => {
     const t = e.target as HTMLElement;
     if (t.id === "set-opacity" && settings) {
       void save({ opacity: settings.opacity });
+    }
+    if (t.id === "set-volume" && settings) {
+      void save({ volume: settings.volume });
     }
   });
 
@@ -512,6 +686,10 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     settings = s;
     applyAppTheme(s.theme);
     render();
+  });
+  await onEvent("stats-changed", (next: Stats) => {
+    stats = next || { days: {} };
+    if (tab === "timer") render();
   });
 
   await load();

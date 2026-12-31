@@ -1,3 +1,5 @@
+import { todayKey } from "./extra";
+import { isQuietNow } from "./quiet";
 import type * as T from "./types";
 
 const KEY = "deskclock-mock-v1";
@@ -6,6 +8,7 @@ const NO_POPUP = "deskclock-mock-no-popup";
 interface MockStore {
   settings: T.Settings;
   visible: boolean;
+  stats: T.Stats;
 }
 
 const listeners = new Map<string, Set<(p: any) => void>>();
@@ -57,8 +60,15 @@ function defaultSettings(): T.Settings {
     pomodoro_work_min: 25,
     pomodoro_break_min: 5,
     pomodoro_rounds: 4,
+    pomo_task: "",
     sound: true,
+    sound_file: "",
+    volume: 70,
+    quiet_start: "22:00",
+    quiet_end: "08:00",
     notify: true,
+    world_clocks: [],
+    countdown: { enabled: false, label: "", date: "" },
     data_dir: "",
     backup_keep: 10,
     last_backup: null,
@@ -75,12 +85,13 @@ function load(): MockStore {
       return {
         settings: { ...defaultSettings(), ...(parsed.settings || {}) },
         visible: parsed.visible !== false,
+        stats: parsed.stats && parsed.stats.days ? parsed.stats : { days: {} },
       };
     }
   } catch {
     /* ignore */
   }
-  const s: MockStore = { settings: defaultSettings(), visible: true };
+  const s: MockStore = { settings: defaultSettings(), visible: true, stats: { days: {} } };
   save(s);
   return s;
 }
@@ -226,7 +237,19 @@ function pushState(): T.TimerSnapshot {
 }
 
 function fireEvent(kind: string): void {
-  emit("timer-event", { kind });
+  const s = load().settings;
+  emit("timer-event", { kind, quiet: isQuietNow(s.quiet_start, s.quiet_end) });
+}
+
+function recordWork(minutes: number): void {
+  const s = load();
+  const date = todayKey();
+  const day = s.stats.days[date] || { rounds: 0, minutes: 0 };
+  day.rounds += 1;
+  day.minutes += Math.max(1, minutes);
+  s.stats.days[date] = day;
+  save(s);
+  emit("stats-changed", s.stats);
 }
 
 function mockTick(): void {
@@ -248,6 +271,7 @@ function mockTick(): void {
       e.pomo_end_ms = now + e.pomo_break_ms;
       e.pomo_started = true;
       pushState();
+      recordWork(Math.round(e.pomo_work_ms / 60000));
       fireEvent("work_done");
     } else if (e.pomo_round >= e.pomo_rounds) {
       e.pomo_running = false;
@@ -300,6 +324,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       return {
         settings: s.settings,
         timer: snapshot(),
+        stats: s.stats,
         paths: mockPaths(),
         version: "0.1.0",
       } satisfies T.Bootstrap;
@@ -307,15 +332,43 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       return s.settings;
     case "save_settings": {
       const old = s.settings;
-      s.settings = { ...old, ...args.settings, data_dir: old.data_dir, last_backup: old.last_backup, widget_window: old.widget_window };
-      s.settings.opacity = Math.min(1, Math.max(0.35, Number(s.settings.opacity) || 0.95));
-      s.settings.font_size = Math.min(140, Math.max(20, Number(s.settings.font_size) || 48));
+      const next: T.Settings = { ...old, ...args.settings, data_dir: old.data_dir, last_backup: old.last_backup, widget_window: old.widget_window };
+      next.opacity = Math.min(1, Math.max(0.35, Number(next.opacity) || 0.95));
+      next.font_size = Math.min(140, Math.max(20, Number(next.font_size) || 48));
+      next.volume = Math.min(100, Math.max(0, Number.isFinite(Number(next.volume)) ? Number(next.volume) : 70));
+      next.sound_file = String(next.sound_file || "").trim();
+      next.pomo_task = String(next.pomo_task || "").trim().slice(0, 40);
+      next.world_clocks = (next.world_clocks || [])
+        .filter((w) => w && String(w.tz || "").trim())
+        .slice(0, 8)
+        .map((w) => ({ label: String(w.label || "").trim(), tz: String(w.tz).trim() }));
+      next.countdown = {
+        enabled: !!next.countdown?.enabled,
+        label: String(next.countdown?.label || "").trim(),
+        date: String(next.countdown?.date || "").trim(),
+      };
+      s.settings = next;
       save(s);
       applySettings(s.settings);
       emit("settings-changed", s.settings);
       pushState();
       return s.settings;
     }
+    case "set_pomo_task": {
+      s.settings.pomo_task = String(args.task || "").trim().slice(0, 40);
+      save(s);
+      emit("settings-changed", s.settings);
+      return s.settings;
+    }
+    case "get_stats":
+      return s.stats;
+    case "clear_stats":
+      s.stats = { days: {} };
+      save(s);
+      emit("stats-changed", s.stats);
+      return s.stats;
+    case "read_sound_file":
+      return "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=";
     case "get_hotkey_errors":
       return [];
     case "get_timer_state":

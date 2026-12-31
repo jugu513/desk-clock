@@ -59,7 +59,7 @@ button { cursor: pointer; }
 .btn-primary:hover { filter: brightness(0.96); background: var(--accent); }
 .btn-danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
 .btn-danger:hover { background: var(--danger); color: #fff; }
-input[type="text"], input[type="password"], input[type="number"], select {
+input[type="text"], input[type="password"], input[type="number"], input[type="time"], input[type="date"], select {
   height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border);
   background: var(--panel); outline: none; min-width: 0;
 }
@@ -138,6 +138,17 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; font-si
 .link-row { margin-bottom: 6px; }
 .update-result { color: var(--muted); font-size: 12.5px; min-height: 18px; }
 .muted-line { color: var(--muted); font-size: 13px; padding: 8px 0; }
+.wc-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.wc-row { display: flex; gap: 8px; align-items: center; }
+.wc-row input { flex: 1; }
+.wc-row .wc-label { max-width: 200px; }
+.wc-row .wc-tz { flex: 1.4; }
+.bars { display: flex; align-items: flex-end; gap: 10px; height: 110px; padding: 8px 4px 0; }
+.bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; justify-content: flex-end; }
+.bar-track { width: 100%; max-width: 34px; flex: 1; display: flex; align-items: flex-end; background: var(--panel-2); border-radius: 6px; overflow: hidden; }
+.bar-fill { width: 100%; background: var(--accent); border-radius: 6px 6px 0 0; min-height: 2px; transition: height .2s; }
+.bar-val { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.bar-label { font-size: 11px; color: var(--muted); }
 
 /* ---------- 弹窗 / toast ---------- */
 .modal-mask {
@@ -214,10 +225,23 @@ html.view-widget, html.view-widget body {
   font-size: clamp(11px, calc(var(--w-font, 48px) * 0.26), 22px);
   color: var(--w-muted, #857762); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
 }
+.w-world, .w-countdown {
+  font-size: clamp(10px, calc(var(--w-font, 48px) * 0.2), 15px);
+  color: var(--w-muted, #857762); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+}
 
 .w-timer, .w-pomo { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
 .w-timer .w-time, .w-pomo .w-time { font-size: calc(var(--w-font, 48px) * 0.78); }
 .w-status { font-size: 12px; color: var(--w-muted, #857762); min-height: 16px; text-align: center; }
+.w-task-row { width: 100%; display: flex; justify-content: center; }
+.w-task-input {
+  width: min(190px, 100%); height: 22px; padding: 0 8px; border-radius: 11px;
+  border: 1px solid var(--w-line, rgba(0, 0, 0, .12)); background: rgba(127, 127, 127, .12);
+  color: var(--w-ink, #3a3128); font-size: 11.5px; text-align: center; outline: none;
+  user-select: text; -webkit-user-select: text;
+}
+.w-task-input::placeholder { color: var(--w-muted, #857762); opacity: .85; }
+.w-pomo-stats { font-size: 11px; color: var(--w-muted, #857762); text-align: center; }
 .w-presets { display: flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
 .w-presets .chip {
   height: 24px; padding: 0 8px; border-radius: 12px; border: 1px solid var(--w-line, rgba(0, 0, 0, .12));

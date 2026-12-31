@@ -1,4 +1,10 @@
+import { api } from "./api";
+
 let ctx: AudioContext | null = null;
+let volume = 0.7;
+let customPath = "";
+let customBuffer: AudioBuffer | null = null;
+let loading = "";
 
 function getCtx(): AudioContext | null {
   try {
@@ -19,16 +25,55 @@ export function unlockAudio(): void {
   getCtx();
 }
 
+/** 音量 0-100，默认 70 */
+export function setVolume(percent: number): void {
+  const v = Number.isFinite(percent) ? percent : 70;
+  volume = Math.min(100, Math.max(0, v)) / 100;
+}
+
+export function getVolume(): number {
+  return Math.round(volume * 100);
+}
+
+async function fetchBuffer(path: string): Promise<AudioBuffer | null> {
+  try {
+    const dataUrl = await api.readSoundFile(path);
+    const res = await fetch(dataUrl);
+    const raw = await res.arrayBuffer();
+    const ac = getCtx();
+    if (!ac) return null;
+    return await ac.decodeAudioData(raw);
+  } catch (e) {
+    console.warn("自定义提示音加载失败", e);
+    return null;
+  }
+}
+
+/** 设置里的 sound_file 变了就重新读取并缓存；空串 = 用默认合成提示音 */
+export async function configureSound(soundFile: string): Promise<void> {
+  const path = (soundFile || "").trim();
+  if (path === customPath) return;
+  customPath = path;
+  customBuffer = null;
+  if (!path) return;
+  loading = path;
+  const buf = await fetchBuffer(path);
+  if (loading === path) loading = "";
+  if (customPath === path && buf) customBuffer = buf;
+}
+
 function tone(freq: number, start: number, duration: number, gain = 0.18, type: OscillatorType = "sine"): void {
+  if (volume <= 0) return;
   const ac = getCtx();
   if (!ac) return;
   try {
     const osc = ac.createOscillator();
     const amp = ac.createGain();
+    const peak = Math.max(0.0001, gain * volume);
     osc.type = type;
     osc.frequency.setValueAtTime(freq, ac.currentTime + start);
     amp.gain.setValueAtTime(0.0001, ac.currentTime + start);
-    amp.gain.exponentialRampToValueAtTime(gain, ac.currentTime + start + 0.02);
+    amp.gain.exponentialRampToValueAtTime(peak, ac.currentTime + start + 0.02);
     amp.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + start + duration);
     osc.connect(amp);
     amp.connect(ac.destination);
@@ -36,6 +81,23 @@ function tone(freq: number, start: number, duration: number, gain = 0.18, type: 
     osc.stop(ac.currentTime + start + duration + 0.05);
   } catch {
     /* 没有音频设备时忽略 */
+  }
+}
+
+function playCustom(buf: AudioBuffer): void {
+  if (volume <= 0) return;
+  const ac = getCtx();
+  if (!ac) return;
+  try {
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    const amp = ac.createGain();
+    amp.gain.setValueAtTime(Math.max(0.0001, volume), ac.currentTime);
+    src.connect(amp);
+    amp.connect(ac.destination);
+    src.start();
+  } catch {
+    /* 忽略 */
   }
 }
 
@@ -67,8 +129,30 @@ export function playPomodoroDone(): void {
 }
 
 export function playForEvent(kind: string): void {
+  if (volume <= 0) return;
+  if (customBuffer) {
+    playCustom(customBuffer);
+    return;
+  }
   if (kind === "timer_done") playTimerDone();
   else if (kind === "work_done") playWorkDone();
   else if (kind === "break_done") playBreakDone();
   else if (kind === "pomodoro_done") playPomodoroDone();
+}
+
+/** 试听：按当前音量和自定义提示音播放一次，不等 decode 失败就退回默认音 */
+export async function previewSound(kind: string, soundFile: string, volumePercent: number): Promise<void> {
+  setVolume(volumePercent);
+  const path = (soundFile || "").trim();
+  if (path !== customPath || (!customBuffer && path)) {
+    customPath = path;
+    customBuffer = null;
+    if (path) {
+      loading = path;
+      const buf = await fetchBuffer(path);
+      if (loading === path) loading = "";
+      if (customPath === path && buf) customBuffer = buf;
+    }
+  }
+  playForEvent(kind);
 }

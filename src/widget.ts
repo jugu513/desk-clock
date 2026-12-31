@@ -1,8 +1,10 @@
 import { api, onEvent } from "./api";
+import { countdownText, todayKey, worldClocksText } from "./extra";
 import { lunarLabel, lunarYearLabel } from "./lunar";
-import { playForEvent, unlockAudio } from "./sound";
+import { isQuietNow } from "./quiet";
+import { configureSound, playForEvent, setVolume, unlockAudio } from "./sound";
 import { applyWidgetTheme } from "./theme";
-import type { Settings, TimerSnapshot } from "./types";
+import type { Settings, Stats, TimerSnapshot } from "./types";
 import { $, debounce, iconSvg, toast } from "./ui";
 import { currentRect, onMoved, onResized, toWindowState, windowReady } from "./win";
 
@@ -38,6 +40,7 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
   const boot = await api.bootstrap();
   let settings: Settings = boot.settings;
   let timer: TimerSnapshot = boot.timer;
+  let stats: Stats = boot.stats || { days: {} };
   let lastClockKey = "";
 
   root.innerHTML = `
@@ -57,6 +60,8 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
               <span class="t-hm" data-tauri-drag-region></span><span class="t-sec" data-tauri-drag-region></span><span class="t-suffix" data-tauri-drag-region></span>
             </div>
             <div class="w-date" data-tauri-drag-region></div>
+            <div class="w-world hidden" data-tauri-drag-region></div>
+            <div class="w-countdown hidden" data-tauri-drag-region></div>
           </div>
           <div class="w-timer hidden">
             <div class="w-time w-remain" data-tauri-drag-region><span class="t-remain" data-tauri-drag-region></span></div>
@@ -81,6 +86,8 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
           <div class="w-pomo hidden">
             <div class="w-time w-remain" data-tauri-drag-region><span class="t-remain" data-tauri-drag-region></span></div>
             <div class="w-status" data-tauri-drag-region></div>
+            <div class="w-task-row"><input class="w-task-input" type="text" maxlength="40" placeholder="当前任务（可留空）" aria-label="当前任务" /></div>
+            <div class="w-pomo-stats" data-tauri-drag-region></div>
             <div class="w-dots"></div>
             <div class="w-actions">
               <button class="w-primary" data-act="pomo-toggle"><span class="ico"></span><span class="lbl">开始</span></button>
@@ -100,6 +107,9 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
   const secEl = $(".t-sec", root);
   const suffixEl = $(".t-suffix", root);
   const dateEl = $(".w-date", root);
+  const worldEl = $(".w-world", root);
+  const countdownEl = $(".w-countdown", root);
+  const taskInput = $(".w-task-input", root) as HTMLInputElement;
   const inH = $(".in-h", root) as HTMLInputElement;
   const inM = $(".in-m", root) as HTMLInputElement;
   const inS = $(".in-s", root) as HTMLInputElement;
@@ -107,6 +117,11 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
   function applyVisual(): void {
     applyWidgetTheme(shell, settings.widget_color, settings.opacity, settings.widget_style);
     shell.style.setProperty("--w-font", `${settings.font_size}px`);
+  }
+
+  function applySound(): void {
+    setVolume(settings.volume);
+    void configureSound(settings.sound_file);
   }
 
   function renderClock(): void {
@@ -128,7 +143,9 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
       if (l) dateParts.push(l);
     }
     const dateText = dateParts.join(" ");
-    const key = `${hm}|${sec}|${suffix}|${dateText}|${settings.show_lunar ? d.toDateString() : ""}`;
+    const worldText = worldClocksText(settings.world_clocks, d);
+    const countText = countdownText(settings.countdown, d);
+    const key = `${hm}|${sec}|${suffix}|${dateText}|${worldText}|${countText}|${settings.show_lunar ? d.toDateString() : ""}`;
     if (key === lastClockKey) return;
     lastClockKey = key;
     hmEl.textContent = hm;
@@ -138,6 +155,10 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     suffixEl.classList.toggle("hidden", !suffix);
     dateEl.textContent = dateText;
     dateEl.classList.toggle("hidden", !dateText);
+    worldEl.textContent = worldText;
+    worldEl.classList.toggle("hidden", !worldText);
+    countdownEl.textContent = countText;
+    countdownEl.classList.toggle("hidden", !countText);
     if (settings.show_lunar) {
       const yl = lunarYearLabel(d);
       if (yl) dateEl.title = yl;
@@ -152,6 +173,11 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     inH.value = String(settings.timer_h);
     inM.value = String(settings.timer_m);
     inS.value = String(settings.timer_s);
+  }
+
+  function fillPomoTask(force = true): void {
+    if (!force && document.activeElement === taskInput) return;
+    if (taskInput.value !== (settings.pomo_task || "")) taskInput.value = settings.pomo_task || "";
   }
 
   function renderMode(): void {
@@ -185,6 +211,11 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     else setPrimary(btn, false, "开始");
   }
 
+  function renderPomoStats(): void {
+    const day = stats?.days?.[todayKey()] || { rounds: 0, minutes: 0 };
+    $(".w-pomo-stats", root).textContent = `今日 ${day.rounds} 轮 · ${day.minutes} 分钟`;
+  }
+
   function renderPomo(): void {
     const remain = timer.pomo_remaining_ms;
     const phase = timer.pomo_phase;
@@ -193,6 +224,8 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     if (timer.pomo_done) status = "全部完成，休息一下";
     else if (phase === "work") status = `第 ${timer.pomo_round} / ${timer.pomo_rounds} 轮 · 工作`;
     else status = `第 ${timer.pomo_round} / ${timer.pomo_rounds} 轮 · 休息`;
+    const task = (settings.pomo_task || "").trim();
+    if (task) status = `${status} · ${task}`;
     $(".w-pomo .w-status", root).textContent = status;
     const dots: string[] = [];
     for (let i = 1; i <= timer.pomo_rounds; i++) {
@@ -202,6 +235,7 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
       dots.push(`<span class="${cls}"></span>`);
     }
     $(".w-dots", root).innerHTML = dots.join("");
+    renderPomoStats();
     const btn = $(".w-pomo [data-act='pomo-toggle']", root);
     if (timer.pomo_running) setPrimary(btn, true, "暂停");
     else if (timer.pomo_started && !timer.pomo_done && remain > 0) setPrimary(btn, false, "继续");
@@ -238,6 +272,7 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
           renderTimer();
           renderPomo();
           if (timer.mode === "timer") fillTimerInputs();
+          if (timer.mode === "pomodoro") fillPomoTask();
         } catch (err) {
           toast(String(err));
         }
@@ -294,6 +329,22 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
       e.preventDefault();
       (shell.querySelector("[data-act='timer-set']") as HTMLElement | null)?.click();
     }
+    if (e.key === "Enter" && e.target === taskInput) {
+      e.preventDefault();
+      taskInput.blur();
+    }
+  });
+
+  taskInput.addEventListener("change", () => {
+    void (async () => {
+      try {
+        settings = await api.setPomoTask(taskInput.value);
+        fillPomoTask(true);
+        renderPomo();
+      } catch (err) {
+        toast(String(err));
+      }
+    })();
   });
 
   // 首次交互解锁 WebAudio
@@ -310,25 +361,35 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     if (modeChanged) {
       renderMode();
       if (timer.mode === "timer") fillTimerInputs();
+      if (timer.mode === "pomodoro") fillPomoTask();
     }
     renderTimer();
     renderPomo();
   });
-  await onEvent("timer-event", (payload: { kind?: string }) => {
+  await onEvent("timer-event", (payload: { kind?: string; quiet?: boolean }) => {
     const kind = payload?.kind || "";
     if (kind) shell.dataset.lastEvent = kind;
-    if (settings.sound) playForEvent(kind);
+    const quiet = typeof payload?.quiet === "boolean" ? payload.quiet : isQuietNow(settings.quiet_start, settings.quiet_end);
+    shell.dataset.lastQuiet = quiet ? "1" : "0";
+    if (settings.sound && !quiet) playForEvent(kind);
     const card = $(".w-card", root);
     card.classList.remove("flash");
     void card.offsetWidth;
     card.classList.add("flash");
   });
+  await onEvent("stats-changed", (next: Stats) => {
+    stats = next || { days: {} };
+    renderPomoStats();
+  });
   await onEvent("settings-changed", (s: Settings) => {
     settings = s;
     applyVisual();
+    applySound();
     lastClockKey = "";
     renderClock();
     fillTimerInputs(false);
+    fillPomoTask(false);
+    renderPomo();
   });
 
   // 窗口位置记忆
@@ -342,6 +403,8 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
 
   renderAll();
   fillTimerInputs();
+  fillPomoTask();
+  applySound();
   await windowReady(label);
 
   // 供测试与调试查看

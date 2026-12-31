@@ -3,6 +3,7 @@ mod install;
 mod models;
 mod paths;
 mod state;
+mod stats;
 mod store;
 mod timer;
 mod tray;
@@ -94,6 +95,10 @@ pub fn run() {
             commands::save_settings,
             commands::get_hotkey_errors,
             commands::get_timer_state,
+            commands::get_stats,
+            commands::clear_stats,
+            commands::set_pomo_task,
+            commands::read_sound_file,
             commands::set_mode,
             commands::timer_set,
             commands::timer_start,

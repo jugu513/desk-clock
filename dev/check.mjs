@@ -42,9 +42,12 @@ const files = [
   "src/mock.ts",
   "src/lunar.ts",
   "src/sound.ts",
+  "src/quiet.ts",
+  "src/extra.ts",
   "src-tauri/src/lib.rs",
   "src-tauri/src/timer.rs",
   "src-tauri/src/store.rs",
+  "src-tauri/src/stats.rs",
   "src-tauri/src/windows.rs",
   "src-tauri/src/tray.rs",
   "src-tauri/src/install.rs",
@@ -105,6 +108,12 @@ for (const f of ["README.md", "README.en.md", "docs/FAQ.md"]) {
 
 // 不提 AI
 check(!/AI 对话|内置模型|星火|人工智能/.test(readme), "README 不写 AI 功能");
+
+// 新功能文档同步
+check(readme.includes("session.json") && readme.includes("stats.json"), "README 写了 session.json 与 stats.json");
+check(readmeEn.includes("session.json") && readmeEn.includes("stats.json"), "README.en 写了 session.json 与 stats.json");
+check(read("docs/FAQ.md").includes("勿扰时段") && read("docs/FAQ.md").includes("session.json"), "FAQ 写了勿扰时段与断点续计");
+check(read("src/config.ts").includes("断点续计") && read("src/config.ts").includes("世界时钟"), "更新日志含新功能条目");
 
 // 其他作品互链
 check(readme.includes("https://github.com/jugu513/desk-notes"), "README 有便签贴链接");

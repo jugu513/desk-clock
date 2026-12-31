@@ -7,6 +7,17 @@ export interface WindowState {
   scale: number;
 }
 
+export interface WorldClock {
+  label: string;
+  tz: string;
+}
+
+export interface Countdown {
+  enabled: boolean;
+  label: string;
+  date: string;
+}
+
 export interface Settings {
   version: number;
   theme: "light" | "dark" | "system";
@@ -28,8 +39,15 @@ export interface Settings {
   pomodoro_work_min: number;
   pomodoro_break_min: number;
   pomodoro_rounds: number;
+  pomo_task: string;
   sound: boolean;
+  sound_file: string;
+  volume: number;
+  quiet_start: string;
+  quiet_end: string;
   notify: boolean;
+  world_clocks: WorldClock[];
+  countdown: Countdown;
   data_dir: string;
   backup_keep: number;
   last_backup: string | null;
@@ -54,6 +72,15 @@ export interface TimerSnapshot {
   pomo_done: boolean;
 }
 
+export interface DayStats {
+  rounds: number;
+  minutes: number;
+}
+
+export interface Stats {
+  days: Record<string, DayStats>;
+}
+
 export interface PathsInfo {
   root_dir: string;
   data_dir: string;
@@ -76,6 +103,7 @@ export interface DataUsage {
 export interface Bootstrap {
   settings: Settings;
   timer: TimerSnapshot;
+  stats: Stats;
   paths: PathsInfo;
   version: string;
 }

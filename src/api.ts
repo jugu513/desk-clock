@@ -33,6 +33,11 @@ export const api = {
   pomodoroToggle: () => call<T.TimerSnapshot>("pomodoro_toggle"),
   pomodoroReset: () => call<T.TimerSnapshot>("pomodoro_reset"),
   pomodoroSkip: () => call<T.TimerSnapshot>("pomodoro_skip"),
+  setPomoTask: (task: string) => call<T.Settings>("set_pomo_task", { task }),
+
+  getStats: () => call<T.Stats>("get_stats"),
+  clearStats: () => call<T.Stats>("clear_stats"),
+  readSoundFile: (path: string) => call<string>("read_sound_file", { path }),
 
   setWidgetWindowState: (winState: T.WindowState) => call<void>("set_widget_window_state", { winState }),
   toggleWidget: () => call<boolean>("toggle_widget"),
@@ -57,6 +62,15 @@ export const api = {
       multiple: false,
       title: "导入设置（.zip 备份）",
       filters: [{ name: "zip 备份", extensions: ["zip"] }],
+    });
+    return typeof picked === "string" ? picked : null;
+  },
+  async pickSoundFile(): Promise<string | null> {
+    if (!isTauri) return null;
+    const picked = await openDialog({
+      multiple: false,
+      title: "选择提示音文件",
+      filters: [{ name: "音频", extensions: ["mp3", "wav", "ogg", "m4a", "aac", "flac"] }],
     });
     return typeof picked === "string" ? picked : null;
   },

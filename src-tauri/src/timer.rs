@@ -1,4 +1,5 @@
-use crate::models::{valid_mode, Settings, TimerSnapshot};
+use crate::models::{truncate_chars, valid_mode, Settings, TimerSnapshot, MAX_POMO_TASK_CHARS};
+use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> i64 {
@@ -43,6 +44,76 @@ impl TimerEvent {
     }
 }
 
+fn default_session_mode() -> String {
+    "clock".into()
+}
+fn default_session_phase() -> String {
+    "work".into()
+}
+
+/// 落盘的会话状态：重启后据此恢复未完成的计时 / 番茄进度
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SessionState {
+    #[serde(default = "default_session_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub timer_total_ms: u64,
+    #[serde(default)]
+    pub timer_remaining_ms: u64,
+    #[serde(default)]
+    pub timer_running: bool,
+    #[serde(default)]
+    pub timer_started: bool,
+    #[serde(default)]
+    pub timer_end_ms: Option<i64>,
+    #[serde(default)]
+    pub pomo_work_ms: u64,
+    #[serde(default)]
+    pub pomo_break_ms: u64,
+    #[serde(default)]
+    pub pomo_rounds: u32,
+    #[serde(default)]
+    pub pomo_round: u32,
+    #[serde(default = "default_session_phase")]
+    pub pomo_phase: String,
+    #[serde(default)]
+    pub pomo_remaining_ms: u64,
+    #[serde(default)]
+    pub pomo_running: bool,
+    #[serde(default)]
+    pub pomo_started: bool,
+    #[serde(default)]
+    pub pomo_end_ms: Option<i64>,
+    #[serde(default)]
+    pub pomo_done: bool,
+    #[serde(default)]
+    pub pomo_task: String,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            mode: "clock".into(),
+            timer_total_ms: 0,
+            timer_remaining_ms: 0,
+            timer_running: false,
+            timer_started: false,
+            timer_end_ms: None,
+            pomo_work_ms: 0,
+            pomo_break_ms: 0,
+            pomo_rounds: 0,
+            pomo_round: 0,
+            pomo_phase: "work".into(),
+            pomo_remaining_ms: 0,
+            pomo_running: false,
+            pomo_started: false,
+            pomo_end_ms: None,
+            pomo_done: false,
+            pomo_task: String::new(),
+        }
+    }
+}
+
 pub struct TimerEngine {
     pub mode: String,
     pub timer_total_ms: u64,
@@ -60,6 +131,7 @@ pub struct TimerEngine {
     pub pomo_running: bool,
     pub pomo_started: bool,
     pub pomo_done: bool,
+    pub pomo_task: String,
 }
 
 impl TimerEngine {
@@ -81,6 +153,7 @@ impl TimerEngine {
             pomo_running: false,
             pomo_started: false,
             pomo_done: false,
+            pomo_task: String::new(),
         };
         e.apply_settings(s);
         e
@@ -109,6 +182,7 @@ impl TimerEngine {
         self.pomo_work_ms = work;
         self.pomo_break_ms = brk;
         self.pomo_rounds = rounds;
+        self.pomo_task = truncate_chars(&s.pomo_task, MAX_POMO_TASK_CHARS);
         if self.pomo_round > rounds {
             self.pomo_round = 1;
             self.pomo_phase = "work".into();
@@ -122,6 +196,10 @@ impl TimerEngine {
 
     pub fn set_mode(&mut self, mode: &str) {
         self.mode = valid_mode(mode);
+    }
+
+    pub fn set_pomo_task(&mut self, task: &str) {
+        self.pomo_task = truncate_chars(task, MAX_POMO_TASK_CHARS);
     }
 
     pub fn timer_set(&mut self, h: u32, m: u32, s: u32) -> Result<(), String> {
@@ -305,6 +383,150 @@ impl TimerEngine {
             }
         }
         events
+    }
+
+    /// 导出当前会话状态，用于写 session.json
+    pub fn session(&self) -> SessionState {
+        SessionState {
+            mode: self.mode.clone(),
+            timer_total_ms: self.timer_total_ms,
+            timer_remaining_ms: self.timer_remaining_ms,
+            timer_running: self.timer_running,
+            timer_started: self.timer_started,
+            timer_end_ms: self.timer_end_ms,
+            pomo_work_ms: self.pomo_work_ms,
+            pomo_break_ms: self.pomo_break_ms,
+            pomo_rounds: self.pomo_rounds,
+            pomo_round: self.pomo_round,
+            pomo_phase: self.pomo_phase.clone(),
+            pomo_remaining_ms: self.pomo_remaining_ms,
+            pomo_running: self.pomo_running,
+            pomo_started: self.pomo_started,
+            pomo_end_ms: self.pomo_end_ms,
+            pomo_done: self.pomo_done,
+            pomo_task: self.pomo_task.clone(),
+        }
+    }
+
+    /// 当前阶段到点后的切换（不自动续跑，用于重启恢复时已过结束时间的场景）
+    fn apply_pomo_phase_end(&mut self) -> TimerEvent {
+        if self.pomo_phase == "work" {
+            let round = self.pomo_round;
+            self.pomo_phase = "break".into();
+            self.pomo_remaining_ms = self.pomo_break_ms;
+            self.pomo_running = false;
+            self.pomo_started = false;
+            self.pomo_end_ms = None;
+            self.pomo_done = false;
+            TimerEvent::WorkDone { round }
+        } else if self.pomo_round >= self.pomo_rounds {
+            self.pomo_running = false;
+            self.pomo_started = false;
+            self.pomo_end_ms = None;
+            self.pomo_round = 1;
+            self.pomo_phase = "work".into();
+            self.pomo_remaining_ms = self.pomo_work_ms;
+            self.pomo_done = true;
+            TimerEvent::PomodoroDone
+        } else {
+            self.pomo_round += 1;
+            self.pomo_phase = "work".into();
+            self.pomo_remaining_ms = self.pomo_work_ms;
+            self.pomo_running = false;
+            self.pomo_started = false;
+            self.pomo_end_ms = None;
+            self.pomo_done = false;
+            TimerEvent::BreakDone { round: self.pomo_round }
+        }
+    }
+
+    /// 从会话恢复。
+    /// 运行中且结束时间未到：按剩余时间继续走；
+    /// 运行中且结束时间已过：视为该阶段已结束，回到空闲并返回对应事件（用于通知 / 记统计）。
+    pub fn restore(session: Option<&SessionState>, settings: &Settings, now: i64) -> (Self, Vec<TimerEvent>) {
+        let mut e = TimerEngine::from_settings(settings);
+        let mut events = Vec::new();
+        let Some(s) = session else {
+            return (e, events);
+        };
+        e.mode = valid_mode(&s.mode);
+        if !s.pomo_task.is_empty() {
+            e.pomo_task = truncate_chars(&s.pomo_task, MAX_POMO_TASK_CHARS);
+        }
+
+        // 计时器：只有开始过才恢复
+        if s.timer_started || s.timer_running {
+            let total = if s.timer_total_ms > 0 {
+                s.timer_total_ms
+            } else {
+                e.timer_total_ms
+            };
+            e.timer_total_ms = total;
+            if s.timer_running {
+                match s.timer_end_ms {
+                    Some(end) if end > now => {
+                        e.timer_running = true;
+                        e.timer_started = true;
+                        e.timer_end_ms = Some(end);
+                        e.timer_remaining_ms = (end - now) as u64;
+                    }
+                    _ => {
+                        e.timer_running = false;
+                        e.timer_started = false;
+                        e.timer_end_ms = None;
+                        e.timer_remaining_ms = 0;
+                        events.push(TimerEvent::TimerDone);
+                    }
+                }
+            } else {
+                let rem = s.timer_remaining_ms.min(total);
+                e.timer_remaining_ms = rem;
+                e.timer_started = rem > 0;
+                e.timer_running = false;
+                e.timer_end_ms = None;
+            }
+        }
+
+        // 番茄钟：只有推进过（开始 / 换阶段 / 换轮 / 完成）才恢复
+        let touched = s.pomo_started || s.pomo_running || s.pomo_done || s.pomo_round > 1 || s.pomo_phase == "break";
+        if touched {
+            e.pomo_round = s.pomo_round.clamp(1, e.pomo_rounds.max(1));
+            e.pomo_phase = if s.pomo_phase == "break" { "break".into() } else { "work".into() };
+            e.pomo_done = s.pomo_done;
+            let phase_ms = e.pomo_phase_ms();
+            if s.pomo_running {
+                match s.pomo_end_ms {
+                    Some(end) if end > now => {
+                        e.pomo_running = true;
+                        e.pomo_started = true;
+                        e.pomo_end_ms = Some(end);
+                        e.pomo_remaining_ms = (end - now) as u64;
+                        e.pomo_done = false;
+                    }
+                    _ => {
+                        e.pomo_done = false;
+                        events.push(e.apply_pomo_phase_end());
+                    }
+                }
+            } else if s.pomo_done {
+                e.pomo_running = false;
+                e.pomo_started = false;
+                e.pomo_end_ms = None;
+                e.pomo_remaining_ms = phase_ms;
+            } else {
+                let rem = if s.pomo_remaining_ms > 0 {
+                    s.pomo_remaining_ms.min(phase_ms)
+                } else {
+                    phase_ms
+                };
+                e.pomo_remaining_ms = rem;
+                e.pomo_started = s.pomo_started && rem > 0;
+                e.pomo_running = false;
+                e.pomo_end_ms = None;
+            }
+        }
+
+        (e, events)
     }
 
     pub fn snapshot(&self, now: i64) -> TimerSnapshot {
@@ -534,6 +756,178 @@ mod tests {
         e.apply_settings(&s3);
         assert_eq!(e.pomo_round, 1);
         assert!(!e.pomo_running);
+    }
+
+    #[test]
+    fn session_serialize_roundtrip() {
+        let mut s = settings();
+        s.pomo_task = "写周报".into();
+        let mut e = TimerEngine::from_settings(&s);
+        e.set_mode("pomodoro");
+        e.timer_set(0, 3, 0).unwrap();
+        e.timer_start(1_000);
+        e.pomodoro_start(1_000);
+        let session = e.session();
+        assert_eq!(session.pomo_task, "写周报");
+        assert!(session.timer_running && session.pomo_running);
+
+        let json = serde_json::to_string(&session).unwrap();
+        let back: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, session);
+
+        // 空对象也能解析，字段走默认值
+        let empty: SessionState = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty.mode, "clock");
+        assert!(!empty.timer_running);
+        assert!(empty.pomo_end_ms.is_none());
+    }
+
+    #[test]
+    fn restore_timer_running_and_expired() {
+        let mut s = settings();
+        s.mode = "timer".into();
+        let mut e = TimerEngine::from_settings(&s);
+        e.timer_set(0, 2, 0).unwrap();
+        e.timer_start(10_000);
+        let session = e.session();
+
+        // 还没到点：继续跑，剩余时间按时间戳算
+        let (restored, ev) = TimerEngine::restore(Some(&session), &s, 40_000);
+        assert!(ev.is_empty());
+        assert_eq!(restored.mode, "timer");
+        assert!(restored.timer_running);
+        assert!(restored.snapshot(40_000).timer_started);
+        assert_eq!(restored.snapshot(40_000).timer_remaining_ms, 90_000);
+        // 到点后正常触发结束
+        let mut restored = restored;
+        let ev = restored.tick(130_000);
+        assert_eq!(ev, vec![TimerEvent::TimerDone]);
+
+        // 结束时间已过：视为结束，回到空闲并发结束事件
+        let (restored, ev) = TimerEngine::restore(Some(&session), &s, 200_000);
+        assert_eq!(ev, vec![TimerEvent::TimerDone]);
+        assert!(!restored.timer_running);
+        assert!(!restored.snapshot(200_000).timer_started);
+        assert_eq!(restored.snapshot(200_000).timer_remaining_ms, 0);
+        assert_eq!(restored.timer_total_ms, 120_000);
+    }
+
+    #[test]
+    fn restore_timer_paused_and_idle() {
+        let s = settings();
+        let mut e = TimerEngine::from_settings(&s);
+        e.timer_set(0, 2, 0).unwrap();
+        e.timer_start(0);
+        e.timer_pause(30_000);
+        let session = e.session();
+        let (restored, ev) = TimerEngine::restore(Some(&session), &s, 999_000);
+        assert!(ev.is_empty());
+        assert!(!restored.timer_running);
+        assert!(restored.snapshot(999_000).timer_started);
+        assert_eq!(restored.snapshot(999_000).timer_remaining_ms, 90_000);
+
+        // 没开始过的计时器保持设置里的默认时长
+        let fresh = TimerEngine::from_settings(&s);
+        let (restored, ev) = TimerEngine::restore(Some(&fresh.session()), &s, 0);
+        assert!(ev.is_empty());
+        assert!(!restored.timer_running && !restored.timer_started);
+        assert_eq!(restored.timer_total_ms, 300_000);
+        assert_eq!(restored.timer_remaining_ms, 300_000);
+
+        // 没有会话文件
+        let (restored, ev) = TimerEngine::restore(None, &s, 0);
+        assert!(ev.is_empty());
+        assert_eq!(restored.mode, "clock");
+        assert_eq!(restored.timer_remaining_ms, 300_000);
+    }
+
+    #[test]
+    fn restore_pomodoro_running_and_expired() {
+        let mut s = settings();
+        s.pomodoro_work_min = 25;
+        s.pomodoro_break_min = 5;
+        s.pomodoro_rounds = 2;
+        s.mode = "pomodoro".into();
+        s.pomo_task = "写文档".into();
+        let mut e = TimerEngine::from_settings(&s);
+        e.pomodoro_start(1_000);
+        let session = e.session();
+
+        // 工作中且还没到点：继续走
+        let (mut restored, ev) = TimerEngine::restore(Some(&session), &s, 61_000);
+        assert!(ev.is_empty());
+        assert!(restored.pomo_running);
+        assert_eq!(restored.pomo_task, "写文档");
+        assert_eq!(restored.snapshot(61_000).pomo_remaining_ms, 1_440_000);
+        let ev = restored.tick(1_501_000);
+        assert_eq!(ev, vec![TimerEvent::WorkDone { round: 1 }]);
+
+        // 工作阶段在关闭期间到点：切到休息、不自动跑，并给出工作结束事件
+        let (restored, ev) = TimerEngine::restore(Some(&session), &s, 2_000_000);
+        assert_eq!(ev, vec![TimerEvent::WorkDone { round: 1 }]);
+        let snap = restored.snapshot(2_000_000);
+        assert!(!snap.pomo_running);
+        assert!(!snap.pomo_started);
+        assert_eq!(snap.pomo_phase, "break");
+        assert_eq!(snap.pomo_round, 1);
+        assert_eq!(snap.pomo_remaining_ms, 300_000);
+    }
+
+    #[test]
+    fn restore_pomodoro_expired_break_and_done() {
+        let mut s = settings();
+        s.pomodoro_work_min = 25;
+        s.pomodoro_break_min = 5;
+        s.pomodoro_rounds = 2;
+        let mut e = TimerEngine::from_settings(&s);
+
+        // 第 1 轮工作结束后进入休息，休息期间关闭
+        e.pomodoro_start(1_000);
+        e.tick(1_501_000);
+        let session = e.session();
+        // 休息到点后才重启：进入第 2 轮工作，不自动跑
+        let (restored, ev) = TimerEngine::restore(Some(&session), &s, 1_900_000);
+        assert_eq!(ev, vec![TimerEvent::BreakDone { round: 2 }]);
+        let snap = restored.snapshot(1_900_000);
+        assert_eq!(snap.pomo_round, 2);
+        assert_eq!(snap.pomo_phase, "work");
+        assert!(!snap.pomo_running);
+        assert_eq!(snap.pomo_remaining_ms, 1_500_000);
+
+        // 最后一轮休息期间关闭，到点后才重启：全部完成
+        let mut e2 = TimerEngine::from_settings(&s);
+        e2.pomodoro_start(1_000);
+        e2.tick(1_501_000);
+        e2.tick(1_801_000); // 第 2 轮工作
+        e2.tick(3_301_000); // 第 2 轮休息
+        let session = e2.session();
+        let (restored, ev) = TimerEngine::restore(Some(&session), &s, 4_000_000);
+        assert_eq!(ev, vec![TimerEvent::PomodoroDone]);
+        let snap = restored.snapshot(4_000_000);
+        assert!(snap.pomo_done);
+        assert!(!snap.pomo_running);
+        assert_eq!(snap.pomo_round, 1);
+        assert_eq!(snap.pomo_phase, "work");
+        assert_eq!(snap.pomo_remaining_ms, 1_500_000);
+    }
+
+    #[test]
+    fn restore_pomodoro_paused() {
+        let mut s = settings();
+        s.pomodoro_rounds = 3;
+        let mut e = TimerEngine::from_settings(&s);
+        e.pomodoro_start(0);
+        e.pomodoro_skip(10_000); // 第 1 轮休息
+        e.pomodoro_pause(10_000);
+        let session = e.session();
+        let (restored, ev) = TimerEngine::restore(Some(&session), &s, 500_000);
+        assert!(ev.is_empty());
+        let snap = restored.snapshot(500_000);
+        assert_eq!(snap.pomo_phase, "break");
+        assert_eq!(snap.pomo_round, 1);
+        assert!(!snap.pomo_running);
+        assert!(snap.pomo_started);
+        assert_eq!(snap.pomo_remaining_ms, 300_000);
     }
 
     #[test]

@@ -1,9 +1,13 @@
+use crate::stats::Stats;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_OPACITY: f64 = 0.95;
 pub const DEFAULT_FONT_SIZE: u32 = 48;
 pub const MIN_FONT_SIZE: u32 = 20;
 pub const MAX_FONT_SIZE: u32 = 140;
+pub const DEFAULT_VOLUME: u32 = 70;
+pub const MAX_WORLD_CLOCKS: usize = 8;
+pub const MAX_POMO_TASK_CHARS: usize = 40;
 pub const WIDGET_MODES: [&str; 3] = ["clock", "timer", "pomodoro"];
 pub const WIDGET_STYLES: [&str; 3] = ["card", "plain", "minimal"];
 pub const WIDGET_COLORS: [&str; 7] = ["paper", "cream", "amber", "rose", "mist", "mint", "dark"];
@@ -58,6 +62,45 @@ fn default_mode() -> String {
 }
 fn default_scale() -> f64 {
     1.0
+}
+fn default_volume() -> u32 {
+    DEFAULT_VOLUME
+}
+fn default_quiet_start() -> String {
+    "22:00".into()
+}
+fn default_quiet_end() -> String {
+    "08:00".into()
+}
+
+/// 世界时钟一项：显示名 + IANA 时区（如 Asia/Tokyo）
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct WorldClock {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub tz: String,
+}
+
+/// 倒数日：距目标日期还有多少天
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Countdown {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub date: String,
+}
+
+impl Default for Countdown {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            label: String::new(),
+            date: String::new(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -114,10 +157,24 @@ pub struct Settings {
     pub pomodoro_break_min: u32,
     #[serde(default = "default_rounds")]
     pub pomodoro_rounds: u32,
+    #[serde(default)]
+    pub pomo_task: String,
     #[serde(default = "default_true")]
     pub sound: bool,
+    #[serde(default)]
+    pub sound_file: String,
+    #[serde(default = "default_volume")]
+    pub volume: u32,
+    #[serde(default = "default_quiet_start")]
+    pub quiet_start: String,
+    #[serde(default = "default_quiet_end")]
+    pub quiet_end: String,
     #[serde(default = "default_true")]
     pub notify: bool,
+    #[serde(default)]
+    pub world_clocks: Vec<WorldClock>,
+    #[serde(default)]
+    pub countdown: Countdown,
     #[serde(default)]
     pub data_dir: String,
     #[serde(default = "default_backup_keep")]
@@ -153,8 +210,15 @@ impl Default for Settings {
             pomodoro_work_min: default_work_min(),
             pomodoro_break_min: default_break_min(),
             pomodoro_rounds: default_rounds(),
+            pomo_task: String::new(),
             sound: true,
+            sound_file: String::new(),
+            volume: DEFAULT_VOLUME,
+            quiet_start: default_quiet_start(),
+            quiet_end: default_quiet_end(),
             notify: true,
+            world_clocks: Vec::new(),
+            countdown: Countdown::default(),
             data_dir: String::new(),
             backup_keep: default_backup_keep(),
             last_backup: None,
@@ -207,6 +271,7 @@ pub struct TimerSnapshot {
 pub struct Bootstrap {
     pub settings: Settings,
     pub timer: TimerSnapshot,
+    pub stats: Stats,
     pub paths: PathsInfo,
     pub version: String,
 }
@@ -238,5 +303,140 @@ pub fn valid_widget_color(c: &str) -> String {
         c.to_string()
     } else {
         "paper".to_string()
+    }
+}
+
+/// "HH:MM" 转当天分钟数；格式不对返回 None
+pub fn parse_hhmm(raw: &str) -> Option<u32> {
+    let t = raw.trim();
+    let (h, m) = t.split_once(':')?;
+    if h.is_empty() || h.len() > 2 || m.len() != 2 {
+        return None;
+    }
+    if !h.chars().all(|c| c.is_ascii_digit()) || !m.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let h: u32 = h.parse().ok()?;
+    let m: u32 = m.parse().ok()?;
+    if h >= 24 || m >= 60 {
+        return None;
+    }
+    Some(h * 60 + m)
+}
+
+/// 规范成两位小时两位分钟；无效或留空返回空串（表示不启用）
+pub fn normalize_hhmm(raw: &str) -> String {
+    match parse_hhmm(raw) {
+        Some(mins) => format!("{:02}:{:02}", mins / 60, mins % 60),
+        None => String::new(),
+    }
+}
+
+/// 勿扰时段判断。now_minutes 为当天分钟数（0..1440）。
+/// 起点小于终点为当天区间，起点大于终点为跨午夜区间；任一为空或相等视为未开启。
+pub fn is_quiet_at(now_minutes: u32, start: &str, end: &str) -> bool {
+    let (Some(s), Some(e)) = (parse_hhmm(start), parse_hhmm(end)) else {
+        return false;
+    };
+    if s == e {
+        return false;
+    }
+    let now = now_minutes % 1440;
+    if s < e {
+        now >= s && now < e
+    } else {
+        now >= s || now < e
+    }
+}
+
+/// 规范成 YYYY-MM-DD；不是有效日期返回空串
+pub fn normalize_date(raw: &str) -> String {
+    let t = raw.trim();
+    let parts: Vec<&str> = t.split('-').collect();
+    if parts.len() != 3 {
+        return String::new();
+    }
+    if parts[0].len() != 4 || parts[1].is_empty() || parts[1].len() > 2 || parts[2].is_empty() || parts[2].len() > 2 {
+        return String::new();
+    }
+    if !parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())) {
+        return String::new();
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (
+        parts[0].parse::<i32>(),
+        parts[1].parse::<u32>(),
+        parts[2].parse::<u32>(),
+    ) else {
+        return String::new();
+    };
+    if chrono::NaiveDate::from_ymd_opt(y, m, d).is_none() {
+        return String::new();
+    }
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// 按字符截断，避免把多字节字符切坏
+pub fn truncate_chars(raw: &str, max: usize) -> String {
+    raw.trim().chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_hours_same_day_and_cross_midnight() {
+        // 跨午夜：22:00 - 08:00
+        assert!(is_quiet_at(22 * 60, "22:00", "08:00"));
+        assert!(is_quiet_at(23 * 60 + 59, "22:00", "08:00"));
+        assert!(is_quiet_at(0, "22:00", "08:00"));
+        assert!(is_quiet_at(2 * 60 + 30, "22:00", "08:00"));
+        assert!(is_quiet_at(7 * 60 + 59, "22:00", "08:00"));
+        assert!(!is_quiet_at(8 * 60, "22:00", "08:00"));
+        assert!(!is_quiet_at(12 * 60, "22:00", "08:00"));
+        assert!(!is_quiet_at(21 * 60 + 59, "22:00", "08:00"));
+
+        // 当天区间：12:00 - 14:00
+        assert!(!is_quiet_at(11 * 60 + 59, "12:00", "14:00"));
+        assert!(is_quiet_at(12 * 60, "12:00", "14:00"));
+        assert!(is_quiet_at(13 * 60 + 59, "12:00", "14:00"));
+        assert!(!is_quiet_at(14 * 60, "12:00", "14:00"));
+
+        // 留空、相等、格式不对都不算勿扰
+        assert!(!is_quiet_at(23 * 60, "", "08:00"));
+        assert!(!is_quiet_at(23 * 60, "22:00", ""));
+        assert!(!is_quiet_at(23 * 60, "08:00", "08:00"));
+        assert!(!is_quiet_at(23 * 60, "abc", "08:00"));
+    }
+
+    #[test]
+    fn hhmm_and_date_normalize() {
+        assert_eq!(parse_hhmm("8:05"), Some(485));
+        assert_eq!(parse_hhmm(" 23:59 "), Some(1439));
+        assert_eq!(parse_hhmm("24:00"), None);
+        assert_eq!(parse_hhmm("12:60"), None);
+        assert_eq!(parse_hhmm("12:5"), None);
+        assert_eq!(normalize_hhmm("7:30"), "07:30");
+        assert_eq!(normalize_hhmm(""), "");
+        assert_eq!(normalize_hhmm("bad"), "");
+
+        assert_eq!(normalize_date("2027-1-5"), "2027-01-05");
+        assert_eq!(normalize_date(" 2027-01-05 "), "2027-01-05");
+        assert_eq!(normalize_date("2027-02-30"), "");
+        assert_eq!(normalize_date("2027/01/05"), "");
+        assert_eq!(normalize_date(""), "");
+    }
+
+    #[test]
+    fn defaults_for_new_settings_fields() {
+        let s = Settings::default();
+        assert_eq!(s.volume, 70);
+        assert_eq!(s.quiet_start, "22:00");
+        assert_eq!(s.quiet_end, "08:00");
+        assert!(s.sound_file.is_empty());
+        assert!(s.pomo_task.is_empty());
+        assert!(s.world_clocks.is_empty());
+        assert!(!s.countdown.enabled);
+        assert_eq!(s.countdown.date, "");
     }
 }

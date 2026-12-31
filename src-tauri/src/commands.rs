@@ -2,9 +2,11 @@ use crate::install;
 use crate::models::*;
 use crate::paths;
 use crate::state::AppState;
+use crate::stats::Stats;
 use crate::store::Store;
 use crate::timer::{self, TimerEvent};
 use crate::windows;
+use chrono::Timelike;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -34,6 +36,29 @@ fn notify_event(app: &AppHandle, ev: &TimerEvent) {
         .try_state::<AppState>()
         .and_then(|s| s.store.lock().ok().map(|s| s.settings.clone()))
         .unwrap_or_default();
+    let now = chrono::Local::now();
+    let quiet = is_quiet_at(now.hour() * 60 + now.minute(), &settings.quiet_start, &settings.quiet_end);
+
+    // 完成一个工作阶段记一次统计
+    if let TimerEvent::WorkDone { .. } = ev {
+        if let Some(state) = app.try_state::<AppState>() {
+            let minutes = state
+                .timer
+                .lock()
+                .map(|e| ((e.pomo_work_ms + 30_000) / 60_000).max(1) as u32)
+                .unwrap_or(1);
+            let date = now.format("%Y-%m-%d").to_string();
+            let saved = state
+                .store
+                .lock()
+                .ok()
+                .and_then(|mut store| store.record_work(&date, minutes).ok());
+            if let Some(stats) = saved {
+                let _ = app.emit("stats-changed", &stats);
+            }
+        }
+    }
+
     if settings.notify {
         let (title, body) = match ev {
             TimerEvent::TimerDone => ("计时器 · 时间到".to_string(), "设定的时间到了。".to_string()),
@@ -52,48 +77,79 @@ fn notify_event(app: &AppHandle, ev: &TimerEvent) {
         };
         let _ = app.notification().builder().title(title).body(body).show();
     }
-    let _ = app.emit("timer-event", serde_json::json!({ "kind": ev.kind() }));
+    // quiet = 当前在勿扰时段，前端据此只闪卡片不响铃
+    let _ = app.emit(
+        "timer-event",
+        serde_json::json!({ "kind": ev.kind(), "quiet": quiet }),
+    );
 }
 
 pub fn spawn_timer_thread(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(200));
-        let Some(state) = app.try_state::<AppState>() else {
-            continue;
-        };
-        let (events, snap) = {
-            let Ok(mut eng) = state.timer.lock() else {
-                continue;
-            };
-            let now = timer::now_ms();
-            let events = eng.tick(now);
-            (events, eng.snapshot(now))
-        };
-        let changed = {
-            let Ok(mut last) = state.last_timer_emit.lock() else {
-                continue;
-            };
-            if last.as_ref() != Some(&snap) {
-                *last = Some(snap.clone());
-                true
-            } else {
-                false
-            }
-        };
-        if changed {
-            let _ = app.emit("timer-state", &snap);
-        }
-        for ev in events {
+    std::thread::spawn(move || {
+        // 启动恢复时已到点的计时 / 番茄：先补发通知与统计
+        let pending: Vec<TimerEvent> = app
+            .try_state::<AppState>()
+            .and_then(|s| s.pending_events.lock().ok().map(|mut v| std::mem::take(&mut *v)))
+            .unwrap_or_default();
+        for ev in pending {
             notify_event(&app, &ev);
+        }
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            let Some(state) = app.try_state::<AppState>() else {
+                continue;
+            };
+            let (events, snap, session) = {
+                let Ok(mut eng) = state.timer.lock() else {
+                    continue;
+                };
+                let now = timer::now_ms();
+                let events = eng.tick(now);
+                (events, eng.snapshot(now), eng.session())
+            };
+            // 会话状态有变化就写 session.json，断点续计
+            let session_changed = {
+                let Ok(mut last) = state.last_session.lock() else {
+                    continue;
+                };
+                if last.as_ref() != Some(&session) {
+                    *last = Some(session.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if session_changed {
+                if let Ok(store) = state.store.lock() {
+                    let _ = store.save_session(&session);
+                }
+            }
+            let changed = {
+                let Ok(mut last) = state.last_timer_emit.lock() else {
+                    continue;
+                };
+                if last.as_ref() != Some(&snap) {
+                    *last = Some(snap.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                let _ = app.emit("timer-state", &snap);
+            }
+            for ev in events {
+                notify_event(&app, &ev);
+            }
         }
     });
 }
 
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
-    let (settings, paths) = {
+    let (settings, paths, stats) = {
         let store = lock_store(&state)?;
-        (store.settings.clone(), store.paths_info())
+        (store.settings.clone(), store.paths_info(), store.load_stats())
     };
     let snap = {
         let eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
@@ -102,6 +158,7 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     Ok(Bootstrap {
         settings,
         timer: snap,
+        stats,
         paths,
         version: env!("CARGO_PKG_VERSION").to_string(),
     })
@@ -135,9 +192,104 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     if old.hotkey_toggle != saved.hotkey_toggle || old.hotkey_pomodoro != saved.hotkey_pomodoro {
         crate::register_hotkeys(&app, &saved);
     }
+    if old.mode != saved.mode || old.world_clocks != saved.world_clocks || old.countdown != saved.countdown {
+        windows::apply_mode_height(&app, &saved.mode, &saved);
+    }
     let _ = app.emit("settings-changed", &saved);
     push_timer_state(&app, &state);
     Ok(saved)
+}
+
+#[tauri::command]
+pub fn get_stats(state: State<'_, AppState>) -> Result<Stats, String> {
+    let store = lock_store(&state)?;
+    Ok(store.load_stats())
+}
+
+#[tauri::command]
+pub fn clear_stats(app: AppHandle, state: State<'_, AppState>) -> Result<Stats, String> {
+    {
+        let mut store = lock_store(&state)?;
+        store.clear_stats()?;
+    }
+    let stats = Stats::default();
+    let _ = app.emit("stats-changed", &stats);
+    Ok(stats)
+}
+
+#[tauri::command]
+pub fn set_pomo_task(app: AppHandle, state: State<'_, AppState>, task: String) -> Result<Settings, String> {
+    let saved = {
+        let mut store = lock_store(&state)?;
+        store.set_pomo_task(&task)?
+    };
+    if let Ok(mut eng) = state.timer.lock() {
+        eng.set_pomo_task(&saved.pomo_task);
+    }
+    let _ = app.emit("settings-changed", &saved);
+    push_timer_state(&app, &state);
+    Ok(saved)
+}
+
+const MAX_SOUND_BYTES: u64 = 5 * 1024 * 1024;
+
+fn sound_mime(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "ogg" | "oga" => Some("audio/ogg"),
+        "m4a" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        "flac" => Some("audio/flac"),
+        "webm" => Some("audio/webm"),
+        _ => None,
+    }
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// 把自定义提示音文件读成 base64 data URL，前端用 WebAudio 解码播放
+#[tauri::command]
+pub fn read_sound_file(path: String) -> Result<String, String> {
+    let p = Path::new(path.trim());
+    if p.as_os_str().is_empty() {
+        return Err("没有选择音频文件".into());
+    }
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let Some(mime) = sound_mime(ext) else {
+        return Err("只支持 mp3 / wav / ogg / m4a / aac / flac 音频".into());
+    };
+    let meta = std::fs::metadata(p).map_err(|_| "找不到音频文件".to_string())?;
+    if !meta.is_file() {
+        return Err("不是音频文件".into());
+    }
+    if meta.len() > MAX_SOUND_BYTES {
+        return Err("音频文件超过 5 MB".into());
+    }
+    let bytes = std::fs::read(p).map_err(|e| format!("读取音频失败: {e}"))?;
+    Ok(format!("data:{mime};base64,{}", base64_encode(&bytes)))
 }
 
 #[tauri::command]
@@ -153,18 +305,19 @@ pub fn get_timer_state(state: State<'_, AppState>) -> Result<TimerSnapshot, Stri
 
 pub fn set_mode_internal(app: &AppHandle, mode: &str) -> Result<TimerSnapshot, String> {
     let mode = valid_mode(mode);
-    {
+    let settings = {
         let state = app.state::<AppState>();
-        {
+        let saved = {
             let mut store = state.store.lock().map_err(|_| "数据被占用".to_string())?;
-            store.set_mode(&mode)?;
-        }
+            store.set_mode(&mode)?
+        };
         {
             let mut eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
             eng.set_mode(&mode);
         }
-    }
-    windows::apply_mode_height(app, &mode);
+        saved
+    };
+    windows::apply_mode_height(app, &mode, &settings);
     let state = app.state::<AppState>();
     push_timer_state(app, &state);
     let snap = {
@@ -502,6 +655,13 @@ pub fn open_url(app: AppHandle, url: String) -> Result<(), String> {
 pub fn quit_internal(app: &AppHandle) {
     let state = app.state::<AppState>();
     state.quitting.store(true, Ordering::SeqCst);
+    // 退出前把当前会话落盘
+    if let Ok(eng) = state.timer.lock() {
+        let session = eng.session();
+        if let Ok(store) = state.store.lock() {
+            let _ = store.save_session(&session);
+        }
+    }
     let _ = app.emit("flush-save", ());
     std::thread::sleep(Duration::from_millis(300));
     app.exit(0);
@@ -522,4 +682,37 @@ pub fn uninstall_app(app: AppHandle, state: State<'_, AppState>, delete_data: bo
     state.quitting.store(true, Ordering::SeqCst);
     app.exit(0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_encode_matches_known_values() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode(&[0, 255, 128]), "AP+A");
+    }
+
+    #[test]
+    fn sound_mime_and_read_errors() {
+        assert_eq!(sound_mime("MP3"), Some("audio/mpeg"));
+        assert_eq!(sound_mime("wav"), Some("audio/wav"));
+        assert_eq!(sound_mime("txt"), None);
+        assert!(read_sound_file("".into()).is_err());
+        assert!(read_sound_file("C:\\nope\\x.txt".into()).is_err());
+        assert!(read_sound_file("C:\\nope\\x.mp3".into()).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("bell.wav");
+        std::fs::write(&wav, b"RIFF").unwrap();
+        let url = read_sound_file(wav.to_string_lossy().to_string()).unwrap();
+        assert_eq!(url, "data:audio/wav;base64,UklGRg==");
+    }
 }
