@@ -106,7 +106,7 @@ pub fn mode_label(m: &str) -> &'static str {
 /// 纯文本对话：只用 system + user 两段文字，不传图片。
 pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String> {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     let base = effective_base(ai);
     let url = format!("{base}/chat/completions");
@@ -135,22 +135,22 @@ pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String>
         Ok(r) => r,
         Err(ureq::Error::Status(code, _)) => {
             return Err(match code {
-                401 | 403 => "AI 智能增强密钥无效或没有权限，请到 设置 → AI 智能增强 检查".into(),
-                404 => "AI 智能增强接口地址不对，找不到 chat/completions".into(),
-                429 => "AI 智能增强请求太频繁，稍后再试".into(),
-                500..=599 => "AI 智能增强服务暂时不可用，稍后再试".into(),
-                _ => format!("AI 智能增强请求失败（HTTP {code}）"),
+                401 | 403 => "密钥无效或没有权限，请检查设置".into(),
+                404 => "接口地址不对，找不到 chat/completions".into(),
+                429 => "请求太频繁，稍后再试".into(),
+                500..=599 => "服务暂时不可用，稍后再试".into(),
+                _ => format!("请求失败（HTTP {code}）"),
             })
         }
-        Err(ureq::Error::Transport(t)) => return Err(format!("连不上 AI 智能增强服务：{t}")),
+        Err(ureq::Error::Transport(t)) => return Err(format!("连不上 AI 接口：{t}")),
     };
-    let value: serde_json::Value = resp.into_json().map_err(|e| format!("AI 智能增强返回格式不对: {e}"))?;
+    let value: serde_json::Value = resp.into_json().map_err(|e| format!("AI 返回格式不对: {e}"))?;
     if let Some(err) = value.get("error") {
         let msg = err
             .get("message")
             .and_then(|v| v.as_str())
-            .unwrap_or("AI 智能增强返回错误");
-        return Err(format!("AI 智能增强返回错误：{msg}"));
+            .unwrap_or("接口返回错误");
+        return Err(format!("接口返回错误：{msg}"));
     }
     let text = value
         .get("choices")
@@ -161,7 +161,7 @@ pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String>
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     if text.is_empty() {
-        return Err("AI 智能增强没有返回内容，请稍后再试".into());
+        return Err("接口没有返回内容，请稍后再试".into());
     }
     Ok(text)
 }
@@ -238,7 +238,7 @@ fn rejection_note(raw: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     if joined.is_empty() {
-        "复核未通过，请检查计划".into()
+        "没有通过检查，请检查计划".into()
     } else {
         joined
     }
@@ -278,7 +278,7 @@ fn match_choice(raw: &str, options: &[(&str, &str)]) -> Option<String> {
     None
 }
 
-/// 严格选择：只允许从给定选项里选一个代号，按模式轮询重试。
+/// 类别选择：只允许从给定选项里选一个代号，按模式轮询重试。
 /// fast = 最多 2 次，standard = 最多 3 次，precise = 最多 5 次。返回 (key, 实际尝试次数)。
 pub fn choose_with<F>(
     ai: &AiSettings,
@@ -290,7 +290,7 @@ where
     F: Fn(&str, &str) -> Result<String, String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     let mode = valid_mode(&ai.mode);
     let max_attempts: u32 = match mode.as_str() {
@@ -322,7 +322,7 @@ where
         user = format!("{user}\n\n上次输出不合要求，只能输出以下代号之一：{keys}");
     }
     Err(format!(
-        "AI 智能增强没有按要求输出选项（只能选：{keys}），请重试或换精准模式"
+        "没有按要求输出类别（只能选：{keys}），请重试或换精准模式"
     ))
 }
 
@@ -350,7 +350,7 @@ where
     V: Fn(&str) -> Result<(), String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+        return Err("AI 智能增强未开启，请先到设置里开启".into());
     }
     let mode = valid_mode(&ai.mode);
     let mut rounds: u32 = 0;
@@ -368,7 +368,7 @@ where
         let raw = call(system, &user_prompt)?;
         let cleaned = clean_plan(&raw);
         if !has_dsl(&cleaned) {
-            last_err = "AI 智能增强没有生成可执行的操作，请换个说法再试".into();
+            last_err = "没有生成可执行的操作，请换个说法再试".into();
             user_prompt = format!(
                 "{user_prompt}\n\n上次输出不符合要求：没有生成可执行的操作。请重新输出只包含操作的 DSL，每行一个操作，不要解释。"
             );
@@ -381,7 +381,7 @@ where
                 break;
             }
             Err(e) => {
-                last_err = format!("AI 智能增强生成的计划不合法：{e}");
+                last_err = format!("生成的计划不合法：{e}");
                 user_prompt = format!(
                     "{user_prompt}\n\n上次输出不符合要求：{e}。请重新输出只包含操作的 DSL，每行一个操作，不要解释。"
                 );
@@ -395,7 +395,7 @@ where
         return Ok(AiPlan {
             mode,
             plan,
-            review: "快速模式：直接生成，未做复核".into(),
+            review: "快速模式，未做复核".into(),
             authorized: true,
             rounds,
             choice: String::new(),
@@ -412,7 +412,7 @@ where
         if is_approved(&raw_review) {
             authorized = true;
             let note = approval_note(&raw_review);
-            review_note = if note.is_empty() { "复核通过".into() } else { note };
+            review_note = if note.is_empty() { "已检查，没有问题".into() } else { note };
             break;
         }
         let cleaned = clean_plan(&raw_review);
@@ -420,10 +420,10 @@ where
             match validate(&cleaned) {
                 Ok(()) => {
                     plan = cleaned;
-                    review_note = "复核修正了计划，请确认后执行".into();
+                    review_note = "已修正计划，请确认后执行".into();
                 }
                 Err(e) => {
-                    review_note = format!("复核修正后的计划不合法，已保留原计划：{e}");
+                    review_note = format!("修正后的计划不合法，已保留原计划：{e}");
                 }
             }
             continue;
@@ -668,7 +668,7 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = plan_with(&ai, "s", "u", |_s, _u| panic!("未开启时不应调用")).unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
         let err = chat(&ai, "s", "u").unwrap_err();
         assert!(err.contains("AI 智能增强未开启"));
     }
@@ -748,7 +748,7 @@ mod tests {
             .unwrap_err();
             assert_eq!(calls.get(), expected, "{mode} 尝试次数");
             assert!(
-                err.contains("AI 智能增强没有按要求输出选项")
+                err.contains("没有按要求输出类别")
                     && err.contains("timer / pomodoro / world / countdown / mode")
                     && err.contains("请重试或换精准模式"),
                 "{err}"

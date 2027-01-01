@@ -461,10 +461,15 @@ try {
   // AI 智能增强
   await settings.click('.nav-item[data-tab="ai"]');
   await settings.waitForSelector("#save-ai");
+  const aiPanelText = (await settings.locator("#content").textContent()) || "";
+  check(aiPanelText.includes("快捷指令") && !aiPanelText.includes("智能指令"), "设置页使用快捷指令");
+  check((await settings.locator("#save-ai").textContent()) === "保存设置", "AI 保存按钮文案");
+  check(((await settings.locator("#ai-history").textContent()) || "").includes("还没有操作记录。"), "空操作记录提示");
   await settings.click('[data-ai-mode="precise"]');
   await settings.click("#save-ai");
   await settings.waitForTimeout(280);
   check((await readMock(settings)).settings.ai.mode === "precise", "AI 智能增强切到精准模式并保存");
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("设置已保存"), "AI 设置保存提示");
   await settings.click('[data-ai-mode="standard"]');
   await settings.click("#save-ai");
   await settings.waitForTimeout(280);
@@ -520,15 +525,30 @@ try {
   aiSet = (await readMock(settings)).settings.ai;
   check(aiSet.base_url === "" && aiSet.model === "" && aiSet.api_key === "", "AI 恢复内置免费接口");
 
+  // 未开启提示
+  await settings.locator("#ai-enabled").uncheck();
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(260);
+  await settings.fill(".ai-input", "设置一个 25 分钟计时器");
+  await settings.click("#ai-plan-btn");
+  await settings.waitForTimeout(220);
+  check(
+    ((await settings.locator("#app-toast").textContent()) || "").includes("AI 智能增强未开启，请先到设置里开启"),
+    "未开启时提示先到设置里开启",
+  );
+  await settings.locator("#ai-enabled").check();
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(260);
+
   await settings.fill(".ai-input", "设置一个 25 分钟计时器");
   await settings.click("#ai-plan-btn");
   await settings.waitForSelector("#ai-plan-box:not(.hidden)");
   await settings.waitForTimeout(220);
   const aiPlanText = (await settings.locator(".ai-plan").textContent()) || "";
   check(aiPlanText.includes("timer"), `AI 智能增强生成 DSL 计划（${aiPlanText}）`);
-  check(((await settings.locator(".ai-review").textContent()) || "").includes("已授权"), "AI 智能增强复核授权显示");
+  check(((await settings.locator(".ai-review").textContent()) || "").includes("检查通过"), "AI 智能增强检查通过显示");
   const aiMeta = (await settings.locator("#ai-meta").textContent()) || "";
-  check(aiMeta.includes("AI 判定：计时器") && aiMeta.includes("共 3 轮"), `AI 判定类别与轮数显示（${aiMeta}）`);
+  check(aiMeta.includes("类别：计时器 · 3 轮"), `类别与轮数显示（${aiMeta}）`);
   await settings.click(".ai-confirm");
   await settings.waitForTimeout(360);
   const aiSaved = (await readMock(settings)).settings;

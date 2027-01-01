@@ -729,7 +729,7 @@ fn clock_ai_system_prompt(s: &Settings, snap: &TimerSnapshot) -> String {
         "空闲"
     };
     format!(
-        "你是桌面时钟的「AI 智能增强」指令规划助手。把用户的自然语言需求转换成下面的 DSL，每行一个操作，只输出 DSL，不要解释、不要 Markdown 围栏。\n\
+        "你是桌面时钟的指令规划助手。把用户的自然语言需求转换成下面的 DSL，每行一个操作，只输出 DSL，不要解释、不要 Markdown 围栏。\n\
 可用操作：\n\
 mode clock|timer|pomodoro — 切换挂件模式（时钟 / 计时器 / 番茄钟）\n\
 timer 25m — 设置计时器时长，支持 90s、25m、1h、1h30m、1h30m10s，范围 1 秒到 23:59:59\n\
@@ -844,7 +844,7 @@ pub async fn ai_plan_clock(state: State<'_, AppState>, instruction: String) -> R
         let store = lock_store(&state)?;
         let settings = store.settings.clone();
         if !settings.ai.enabled {
-            return Err("AI 智能增强未开启，请到 设置 → AI 智能增强 打开".into());
+            return Err("AI 智能增强未开启，请先到设置里开启".into());
         }
         let snap = {
             let eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
@@ -866,7 +866,7 @@ pub async fn ai_plan_clock(state: State<'_, AppState>, instruction: String) -> R
         Ok(plan)
     })
     .await
-    .map_err(|e| format!("AI 智能增强调用失败: {e}"))?
+    .map_err(|e| format!("AI 调用失败：{e}"))?
 }
 
 fn save_ai_settings(

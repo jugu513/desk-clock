@@ -130,13 +130,13 @@ check(storeRs.includes("valid_base_url"), "store.rs 校验 AI 接口地址协议
 check(mockTs.includes("为了安全，AI 智能增强接口地址请使用 https://"), "mock 同步 AI 接口协议校验");
 check(settingsTs.includes("为了安全，AI 智能增强接口地址请使用 https://"), "settings 保存前校验 AI 接口协议");
 check(cmdRs.includes("wrap_data") && cmdRs.includes("以下 <data> 内是用户数据"), "commands.rs 用 wrap_data 隔离用户数据");
-check(cmdRs.includes("plan.rounds += choose_rounds"), "AI 判定尝试次数计入轮数");
+check(cmdRs.includes("plan.rounds += choose_rounds"), "类别选择尝试次数计入轮数");
 check(read("src/ui.ts").includes("Escape") && settingsTs.includes("Escape"), "设置页模态支持 Esc 关闭");
 check(readme.includes("http://localhost 或 http://127.0.0.1"), "README 写明本机 http 调试限制");
 check(readmeEn.includes("http://localhost or http://127.0.0.1"), "README.en 写明本机 http 调试限制");
 check(read("docs/FAQ.md").includes("<data>") && read("docs/FAQ.md").includes("已经撤回过了"), "FAQ 写明提示词隔离与重复撤回");
 
-// 操作留痕与撤回、严格选项轮询
+// 操作留痕与撤回、类别选项轮询
 check(aiRs.includes("choose_with") && aiRs.includes("run_choose"), "ai.rs 有 choose_with / run_choose");
 check(aiRs.includes("plan_with_validate") && aiRs.includes("run_plan_checked"), "ai.rs 有 plan_with_validate / run_plan_checked");
 check(read("src-tauri/src/commands.rs").includes("ai_history_list") && read("src-tauri/src/commands.rs").includes("ai_history_undo"), "commands.rs 有操作记录命令");
@@ -146,6 +146,24 @@ check(readme.includes("ai-history.json"), "README 写了 ai-history.json");
 check(readmeEn.includes("ai-history.json") && /undo/i.test(readmeEn), "README.en 写了 ai-history.json 与撤回");
 check(read("docs/FAQ.md").includes("操作记录") && read("docs/FAQ.md").includes("撤回") && read("docs/FAQ.md").includes("ai-history.json"), "FAQ 写了操作记录与撤回");
 check(read("src/config.ts").includes("操作留痕与撤回"), "更新日志含操作留痕与撤回");
+check(read("src/config.ts").includes("界面统一与文案精修"), "更新日志含界面统一与文案精修");
+
+// 共享样式与文案统一
+const css = read("src/styles.css");
+const faq = read("docs/FAQ.md");
+check(css.includes("--radius-sm: 6px") && css.includes("--radius: 10px") && css.includes("--radius-lg: 12px"), "共享圆角变量");
+check(css.includes("--shadow-sm") && css.includes("--shadow-modal") && css.includes("--font-mono"), "共享阴影与字体变量");
+check(css.includes("Microsoft YaHei UI") && css.includes("PingFang SC") && css.includes("Segoe UI"), "统一字体栈");
+check(css.includes(":focus-visible") && css.includes("::-webkit-scrollbar"), "焦点样式与滚动条");
+check(settingsTs.includes("快捷指令") && !settingsTs.includes("智能指令"), "设置页使用快捷指令");
+check(settingsTs.includes("检查通过") && settingsTs.includes("需确认"), "复核状态文案统一");
+check(settingsTs.includes("类别：") && !settingsTs.includes("AI 判定"), "类别显示文案统一");
+check(aiRs.includes("AI 智能增强未开启，请先到设置里开启"), "ai.rs 未开启提示统一");
+check(cmdRs.includes("AI 智能增强未开启，请先到设置里开启"), "commands.rs 未开启提示统一");
+check(mockTs.includes("AI 智能增强未开启，请先到设置里开启"), "mock 未开启提示统一");
+check(settingsTs.includes("AI 智能增强未开启，请先到设置里开启"), "settings 未开启提示统一");
+check(readme.includes("快捷指令") && readme.includes("检查通过") && !readme.includes("智能指令"), "README 同步快捷指令与检查通过");
+check(faq.includes("快捷指令") && !faq.includes("智能指令"), "FAQ 同步快捷指令");
 
 // 新功能文档同步
 check(readme.includes("session.json") && readme.includes("stats.json"), "README 写了 session.json 与 stats.json");

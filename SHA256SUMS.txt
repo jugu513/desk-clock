@@ -1,1 +1,1 @@
-61f431b6314754d40e73285a0b9aeb1c3f97e44a8278c15894d62c4511878360  DeskClock_0.1.0_win64_portable.zip
+816dd202d565aec73082908ee80ff9d5f7d76afbd3ed068956671fdfbc9f26cc  DeskClock_0.1.0_win64_portable.zip

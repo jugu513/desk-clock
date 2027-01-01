@@ -84,6 +84,7 @@ function normalizeAiMode(m: any): T.AiSettings["mode"] {
 }
 
 const AI_BASE_URL_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+const AI_DISABLED_ERROR = "AI 智能增强未开启，请先到设置里开启";
 
 function aiCharLen(s: string): number {
   return Array.from(s).length;
@@ -430,10 +431,10 @@ function mockAiPlan(instruction: string, ai: T.AiSettings): T.AiPlan {
   }
   const review =
     mode === "fast"
-      ? "快速模式：直接生成，未做复核"
+      ? "快速模式，未做复核。"
       : mode === "precise"
-        ? "精准模式：多轮复核通过，计划符合需求，操作和参数完整。"
-        : "标准模式：复核通过，计划符合需求，操作和参数完整。";
+        ? "精准模式，已复核。"
+        : "标准模式，已复核。";
   const chooseRounds = 1;
   const rounds = (mode === "fast" ? 1 : mode === "precise" ? 3 : 2) + chooseRounds;
   return { mode, plan, review, authorized: true, rounds, choice };
@@ -765,7 +766,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const instruction = String(args.instruction || "").trim();
       if (!instruction) throw new Error("请输入指令");
       if (instruction.length > 500) throw new Error("指令太长，最多 500 个字");
-      if (!s.settings.ai.enabled) throw new Error("AI 智能增强未开启，请到 设置 → AI 智能增强 打开");
+      if (!s.settings.ai.enabled) throw new Error(AI_DISABLED_ERROR);
       return mockAiPlan(instruction, s.settings.ai);
     }
     case "ai_apply_clock": {
