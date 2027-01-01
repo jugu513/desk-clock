@@ -53,10 +53,19 @@ export function modalConfirm(opts: { title: string; message: string; confirmText
         </div>
       </div>`;
     document.body.appendChild(wrap);
+    let onKey: (e: KeyboardEvent) => void;
     const done = (v: boolean) => {
+      document.removeEventListener("keydown", onKey);
       wrap.remove();
       resolve(v);
     };
+    onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        done(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
     wrap.addEventListener("click", (e) => {
       const t = e.target as HTMLElement;
       if (t === wrap) done(false);

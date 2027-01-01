@@ -17,6 +17,24 @@ const AI_CHOICE_LABELS: Record<string, string> = {
   mode: "切换挂件模式",
 };
 
+const AI_BASE_URL_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+
+function aiCharLen(s: string): number {
+  return Array.from(s).length;
+}
+
+function validAiBaseUrl(base: string): boolean {
+  if (!base) return true;
+  if (base.startsWith("https://")) return true;
+  for (const prefix of ["http://localhost", "http://127.0.0.1"]) {
+    if (base.startsWith(prefix)) {
+      const rest = base.slice(prefix.length);
+      if (!rest || rest.startsWith("/") || rest.startsWith(":")) return true;
+    }
+  }
+  return false;
+}
+
 function shortText(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
@@ -311,7 +329,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
             </div>
             <div class="ai-history-line" title="${escapeHtml(h.instruction)}">指令：${escapeHtml(shortText(h.instruction || "（无）", 40))}</div>
             <div class="ai-history-line" title="${escapeHtml(msg)}">结果：${escapeHtml(shortText(msg || "已执行", 60))}</div>
-            ${h.undone && h.undo_note ? `<div class="ai-history-note">${escapeHtml(h.undo_note)}</div>` : ""}
+            ${(h.undone || !h.undoable) && h.undo_note ? `<div class="ai-history-note">${escapeHtml(h.undo_note)}</div>` : ""}
           </div>
           ${undoBtn}
         </div>`;
@@ -507,10 +525,22 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         </div>
       </div>`;
     document.body.appendChild(wrap);
+    let onKey: (e: KeyboardEvent) => void;
+    const close = () => {
+      document.removeEventListener("keydown", onKey);
+      wrap.remove();
+    };
+    onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+    };
+    document.addEventListener("keydown", onKey);
     wrap.addEventListener("click", (e) => {
       const v = (e.target as HTMLElement).closest("[data-v]")?.getAttribute("data-v");
       if (!v) return;
-      wrap.remove();
+      close();
       if (v === "cancel") return;
       void (async () => {
         const deleteData = v === "delete";
@@ -589,7 +619,19 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       const mask = document.createElement("div");
       mask.className = "modal-mask zoom-mask";
       mask.innerHTML = `<img src="${zoom.src}" alt="${zoom.alt}" />`;
-      mask.addEventListener("click", () => mask.remove());
+      let onKey: (e: KeyboardEvent) => void;
+      const closeZoom = () => {
+        document.removeEventListener("keydown", onKey);
+        mask.remove();
+      };
+      onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeZoom();
+        }
+      };
+      document.addEventListener("keydown", onKey);
+      mask.addEventListener("click", closeZoom);
       document.body.appendChild(mask);
       return;
     }
@@ -664,22 +706,22 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     }
     if (id === "save-ai") {
       const enabled = (document.getElementById("ai-enabled") as HTMLInputElement)?.checked ?? true;
-      const base = (document.getElementById("ai-base") as HTMLInputElement)?.value.trim() || "";
+      const base = ((document.getElementById("ai-base") as HTMLInputElement)?.value.trim() || "").replace(/\/+$/, "");
       const model = (document.getElementById("ai-model") as HTMLInputElement)?.value.trim() || "";
       const key = (document.getElementById("ai-key") as HTMLInputElement)?.value.trim() || "";
-      if (base && !/^https?:\/\//.test(base)) {
-        toast("AI 接口地址要以 http:// 或 https:// 开头");
+      if (!validAiBaseUrl(base)) {
+        toast(AI_BASE_URL_ERROR);
         return;
       }
-      if (base.length > 300) {
+      if (aiCharLen(base) > 300) {
         toast("AI 接口地址太长");
         return;
       }
-      if (model.length > 60) {
+      if (aiCharLen(model) > 60) {
         toast("AI 模型名太长，最多 60 个字符");
         return;
       }
-      if (key.length > 200) {
+      if (aiCharLen(key) > 200) {
         toast("AI 密钥太长");
         return;
       }

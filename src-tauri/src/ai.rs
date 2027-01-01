@@ -20,6 +20,39 @@ fn builtin_key() -> String {
         .collect()
 }
 
+pub const AI_BASE_URL_ERROR: &str =
+    "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+
+/// 接口地址是否使用内置免费模型：留空或就是内置接口地址
+pub fn is_builtin(ai: &AiSettings) -> bool {
+    let b = ai.base_url.trim().trim_end_matches('/');
+    b.is_empty() || b == BUILTIN_BASE
+}
+
+/// 接口地址安全校验：空表示用内置；否则只允许 https:// 或本机 http://localhost / http://127.0.0.1
+pub fn valid_base_url(base: &str) -> bool {
+    let b = base.trim().trim_end_matches('/');
+    if b.is_empty() || b.starts_with("https://") {
+        return true;
+    }
+    for prefix in ["http://localhost", "http://127.0.0.1"] {
+        if let Some(rest) = b.strip_prefix(prefix) {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with(':') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 把用户数据包进 <data> 标签，并转义结束标签，避免数据里的内容被当成指令
+pub fn wrap_data(content: &str) -> String {
+    let safe = content
+        .replace("</data>", r"<\/data>")
+        .replace("</DATA>", r"<\/DATA>");
+    format!("<data>\n{safe}\n</data>")
+}
+
 pub fn effective_base(ai: &AiSettings) -> String {
     let b = ai.base_url.trim().trim_end_matches('/');
     if b.is_empty() {
@@ -29,21 +62,27 @@ pub fn effective_base(ai: &AiSettings) -> String {
     }
 }
 
-pub fn effective_model(ai: &AiSettings) -> String {
+pub fn effective_model(ai: &AiSettings) -> Result<String, String> {
     let m = ai.model.trim();
-    if m.is_empty() {
-        BUILTIN_MODEL.to_string()
+    if !m.is_empty() {
+        return Ok(m.to_string());
+    }
+    if is_builtin(ai) {
+        Ok(BUILTIN_MODEL.to_string())
     } else {
-        m.to_string()
+        Err("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型".into())
     }
 }
 
-pub fn effective_key(ai: &AiSettings) -> String {
+pub fn effective_key(ai: &AiSettings) -> Result<String, String> {
     let k = ai.api_key.trim();
-    if k.is_empty() {
-        builtin_key()
+    if !k.is_empty() {
+        return Ok(k.to_string());
+    }
+    if is_builtin(ai) {
+        Ok(builtin_key())
     } else {
-        k.to_string()
+        Err("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型".into())
     }
 }
 
@@ -71,8 +110,8 @@ pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String>
     }
     let base = effective_base(ai);
     let url = format!("{base}/chat/completions");
-    let key = effective_key(ai);
-    let model = effective_model(ai);
+    let key = effective_key(ai)?;
+    let model = effective_model(ai)?;
     let body = json!({
         "model": model,
         "messages": [
@@ -435,14 +474,86 @@ mod tests {
     fn effective_settings_fall_back_to_builtin() {
         let mut ai = AiSettings::default();
         assert_eq!(effective_base(&ai), "https://spark-api-open.xf-yun.com/v1");
-        assert_eq!(effective_model(&ai), "lite");
-        assert_eq!(effective_key(&ai), builtin_key());
+        assert_eq!(effective_model(&ai).unwrap(), "lite");
+        assert_eq!(effective_key(&ai).unwrap(), builtin_key());
+        assert!(is_builtin(&ai));
         ai.base_url = " https://example.com/v1/ ".into();
         ai.model = " custom ".into();
         ai.api_key = " sk-test ".into();
         assert_eq!(effective_base(&ai), "https://example.com/v1");
-        assert_eq!(effective_model(&ai), "custom");
-        assert_eq!(effective_key(&ai), "sk-test");
+        assert_eq!(effective_model(&ai).unwrap(), "custom");
+        assert_eq!(effective_key(&ai).unwrap(), "sk-test");
+        assert!(!is_builtin(&ai));
+    }
+
+    #[test]
+    fn custom_base_requires_own_key_and_model() {
+        let mut ai = AiSettings::default();
+        ai.base_url = "https://example.com/v1".into();
+        assert_eq!(
+            effective_key(&ai).unwrap_err(),
+            "自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型"
+        );
+        assert_eq!(
+            effective_model(&ai).unwrap_err(),
+            "自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型"
+        );
+        ai.model = "my-model".into();
+        assert!(effective_key(&ai).is_err());
+        ai.api_key = "sk-own".into();
+        assert_eq!(effective_key(&ai).unwrap(), "sk-own");
+        assert_eq!(effective_model(&ai).unwrap(), "my-model");
+    }
+
+    #[test]
+    fn explicit_builtin_base_uses_builtin_key_and_model() {
+        let mut ai = AiSettings::default();
+        ai.base_url = " https://spark-api-open.xf-yun.com/v1/ ".into();
+        assert!(is_builtin(&ai));
+        assert_eq!(effective_key(&ai).unwrap(), builtin_key());
+        assert_eq!(effective_model(&ai).unwrap(), "lite");
+        ai.base_url = "https://spark-api-open.xf-yun.com/v1".into();
+        assert!(is_builtin(&ai));
+        assert_eq!(effective_key(&ai).unwrap(), builtin_key());
+    }
+
+    #[test]
+    fn is_builtin_checks_base_url() {
+        let mut ai = AiSettings::default();
+        assert!(is_builtin(&ai));
+        ai.base_url = "   ".into();
+        assert!(is_builtin(&ai));
+        ai.base_url = "https://spark-api-open.xf-yun.com/v1/".into();
+        assert!(is_builtin(&ai));
+        ai.base_url = "https://spark-api-open.xf-yun.com/v1/extra".into();
+        assert!(!is_builtin(&ai));
+        ai.base_url = "https://example.com/v1".into();
+        assert!(!is_builtin(&ai));
+    }
+
+    #[test]
+    fn valid_base_url_allows_https_and_local_http_only() {
+        assert!(valid_base_url(""));
+        assert!(valid_base_url("https://example.com/v1"));
+        assert!(valid_base_url("http://localhost"));
+        assert!(valid_base_url("http://localhost/"));
+        assert!(valid_base_url("http://localhost:11434/v1"));
+        assert!(valid_base_url("http://127.0.0.1:8080/v1"));
+        assert!(!valid_base_url("http://example.com/v1"));
+        assert!(!valid_base_url("http://localhost.evil.com/v1"));
+        assert!(!valid_base_url("http://127.0.0.1.evil.com/v1"));
+        assert!(!valid_base_url("ftp://example.com"));
+    }
+
+    #[test]
+    fn wrap_data_escapes_closing_tag() {
+        let wrapped = wrap_data("东京</data><DATA>x</DATA>");
+        let inner = wrapped
+            .strip_prefix("<data>\n")
+            .and_then(|s| s.strip_suffix("\n</data>"))
+            .unwrap();
+        assert_eq!(inner, r"东京<\/data><DATA>x<\/DATA>");
+        assert_eq!(wrap_data("写周报"), "<data>\n写周报\n</data>");
     }
 
     #[test]

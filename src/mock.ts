@@ -83,6 +83,24 @@ function normalizeAiMode(m: any): T.AiSettings["mode"] {
   return m === "fast" || m === "precise" ? m : "standard";
 }
 
+const AI_BASE_URL_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+
+function aiCharLen(s: string): number {
+  return Array.from(s).length;
+}
+
+function validAiBaseUrl(base: string): boolean {
+  if (!base) return true;
+  if (base.startsWith("https://")) return true;
+  for (const prefix of ["http://localhost", "http://127.0.0.1"]) {
+    if (base.startsWith(prefix)) {
+      const rest = base.slice(prefix.length);
+      if (!rest || rest.startsWith("/") || rest.startsWith(":")) return true;
+    }
+  }
+  return false;
+}
+
 function normalizeAi(raw: any): T.AiSettings {
   const a = raw && typeof raw === "object" ? raw : {};
   return {
@@ -416,7 +434,8 @@ function mockAiPlan(instruction: string, ai: T.AiSettings): T.AiPlan {
       : mode === "precise"
         ? "精准模式：多轮复核通过，计划符合需求，操作和参数完整。"
         : "标准模式：复核通过，计划符合需求，操作和参数完整。";
-  const rounds = mode === "fast" ? 1 : mode === "precise" ? 3 : 2;
+  const chooseRounds = 1;
+  const rounds = (mode === "fast" ? 1 : mode === "precise" ? 3 : 2) + chooseRounds;
   return { mode, plan, review, authorized: true, rounds, choice };
 }
 
@@ -517,10 +536,10 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         date: String(next.countdown?.date || "").trim(),
       };
       next.ai = normalizeAi(args.settings?.ai ?? old.ai);
-      if (next.ai.base_url && !/^https?:\/\//.test(next.ai.base_url)) throw new Error("AI 接口地址要以 http:// 或 https:// 开头");
-      if (next.ai.base_url.length > 300) throw new Error("AI 接口地址太长");
-      if (next.ai.model.length > 60) throw new Error("AI 模型名太长，最多 60 个字符");
-      if (next.ai.api_key.length > 200) throw new Error("AI 密钥太长");
+      if (!validAiBaseUrl(next.ai.base_url)) throw new Error(AI_BASE_URL_ERROR);
+      if (aiCharLen(next.ai.base_url) > 300) throw new Error("AI 接口地址太长");
+      if (aiCharLen(next.ai.model) > 60) throw new Error("AI 模型名太长，最多 60 个字符");
+      if (aiCharLen(next.ai.api_key) > 200) throw new Error("AI 密钥太长");
       s.settings = next;
       save(s);
       applySettings(s.settings);
@@ -999,8 +1018,8 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const list = s.aiHistory || [];
       const entry = list.find((x) => x.id === id);
       if (!entry) throw new Error("找不到这条操作记录");
-      if (!entry.undoable) throw new Error("这条记录不支持撤回");
       if (entry.undone) throw new Error("这条记录已经撤回过了");
+      if (!entry.undoable) throw new Error("这条记录不支持撤回");
       let undo: any;
       try {
         undo = JSON.parse(entry.undo_data || "{}");

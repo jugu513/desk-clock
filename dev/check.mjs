@@ -117,6 +117,25 @@ check(aiRs.includes("https://spark-api-open.xf-yun.com/v1"), "AI 智能增强内
 check(aiRs.includes("BUILTIN_KEY_BYTES"), "AI 智能增强内置密钥存在");
 check(read("src-tauri/src/dsl.rs").includes("parse_plan"), "dsl.rs 有 parse_plan");
 
+// 本轮安全与交互修复
+const cmdRs = read("src-tauri/src/commands.rs");
+const storeRs = read("src-tauri/src/store.rs");
+const mockTs = read("src/mock.ts");
+const settingsTs = read("src/settings.ts");
+check(aiRs.includes("is_builtin") && aiRs.includes("wrap_data"), "ai.rs 有内置接口判定与数据隔离");
+check(aiRs.includes("自定义接口地址时必须填写自己的 API 密钥"), "内置密钥只用于内置接口");
+check(aiRs.includes("自定义接口地址时请填写模型名"), "自定义接口要求填写模型名");
+check(aiRs.includes("为了安全，AI 智能增强接口地址请使用 https://"), "ai.rs 有接口地址安全提示");
+check(storeRs.includes("valid_base_url"), "store.rs 校验 AI 接口地址协议");
+check(mockTs.includes("为了安全，AI 智能增强接口地址请使用 https://"), "mock 同步 AI 接口协议校验");
+check(settingsTs.includes("为了安全，AI 智能增强接口地址请使用 https://"), "settings 保存前校验 AI 接口协议");
+check(cmdRs.includes("wrap_data") && cmdRs.includes("以下 <data> 内是用户数据"), "commands.rs 用 wrap_data 隔离用户数据");
+check(cmdRs.includes("plan.rounds += choose_rounds"), "AI 判定尝试次数计入轮数");
+check(read("src/ui.ts").includes("Escape") && settingsTs.includes("Escape"), "设置页模态支持 Esc 关闭");
+check(readme.includes("http://localhost 或 http://127.0.0.1"), "README 写明本机 http 调试限制");
+check(readmeEn.includes("http://localhost or http://127.0.0.1"), "README.en 写明本机 http 调试限制");
+check(read("docs/FAQ.md").includes("<data>") && read("docs/FAQ.md").includes("已经撤回过了"), "FAQ 写明提示词隔离与重复撤回");
+
 // 操作留痕与撤回、严格选项轮询
 check(aiRs.includes("choose_with") && aiRs.includes("run_choose"), "ai.rs 有 choose_with / run_choose");
 check(aiRs.includes("plan_with_validate") && aiRs.includes("run_plan_checked"), "ai.rs 有 plan_with_validate / run_plan_checked");

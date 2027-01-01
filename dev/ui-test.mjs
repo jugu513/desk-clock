@@ -425,6 +425,12 @@ try {
   check((await readMock(settings)).settings.pomo_task === "背单词", "设置页保存当前任务");
   await settings.click("#clear-stats");
   await settings.waitForSelector(".modal-box");
+  await settings.keyboard.press("Escape");
+  await settings.waitForTimeout(160);
+  check((await settings.locator(".modal-box").count()) === 0, "确认框按 Esc 关闭");
+  check(((await settings.locator("#stat-today-rounds").textContent()) || "").includes("2 轮"), "Esc 关闭后未清空统计");
+  await settings.click("#clear-stats");
+  await settings.waitForSelector(".modal-box");
   await settings.click('.modal-box [data-v="1"]');
   await settings.waitForTimeout(320);
   check(Object.keys((await readMock(settings)).stats.days).length === 0, "清空番茄统计");
@@ -463,6 +469,57 @@ try {
   await settings.click("#save-ai");
   await settings.waitForTimeout(280);
   check((await readMock(settings)).settings.ai.mode === "standard", "AI 智能增强切回标准模式");
+
+  // 保存校验：明文 http 被拒绝，https / 本机 http 可用
+  const aiBefore = (await readMock(settings)).settings.ai;
+  await settings.fill("#ai-base", "http://example.com/v1");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(220);
+  check(
+    ((await settings.locator("#app-toast").textContent()) || "").includes("为了安全，AI 智能增强接口地址请使用 https://"),
+    "AI 接口拒绝明文 http 地址",
+  );
+  check((await readMock(settings)).settings.ai.base_url === aiBefore.base_url, "拒绝明文 http 后设置未写入");
+
+  await settings.fill("#ai-base", "https://example.com/v1");
+  await settings.fill("#ai-model", "x".repeat(61));
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(220);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("AI 模型名太长"), "AI 模型名长度校验");
+  await settings.fill("#ai-model", "my-model");
+  await settings.fill("#ai-key", "k".repeat(201));
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(220);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("AI 密钥太长"), "AI 密钥长度校验");
+  await settings.fill("#ai-key", "sk-test");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(280);
+  let aiSet = (await readMock(settings)).settings.ai;
+  check(
+    aiSet.base_url === "https://example.com/v1" &&
+      aiSet.model === "my-model" &&
+      aiSet.api_key === "sk-test" &&
+      aiSet.mode === "standard",
+    "AI 自定义 https 接口保存",
+  );
+
+  await settings.fill("#ai-base", "http://localhost:11434/v1");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(280);
+  check((await readMock(settings)).settings.ai.base_url === "http://localhost:11434/v1", "AI 本机 localhost 接口允许保存");
+  await settings.fill("#ai-base", "http://127.0.0.1:8080/v1");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(280);
+  check((await readMock(settings)).settings.ai.base_url === "http://127.0.0.1:8080/v1", "AI 本机 127.0.0.1 接口允许保存");
+
+  await settings.fill("#ai-base", "");
+  await settings.fill("#ai-model", "");
+  await settings.fill("#ai-key", "");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(280);
+  aiSet = (await readMock(settings)).settings.ai;
+  check(aiSet.base_url === "" && aiSet.model === "" && aiSet.api_key === "", "AI 恢复内置免费接口");
+
   await settings.fill(".ai-input", "设置一个 25 分钟计时器");
   await settings.click("#ai-plan-btn");
   await settings.waitForSelector("#ai-plan-box:not(.hidden)");
@@ -471,7 +528,7 @@ try {
   check(aiPlanText.includes("timer"), `AI 智能增强生成 DSL 计划（${aiPlanText}）`);
   check(((await settings.locator(".ai-review").textContent()) || "").includes("已授权"), "AI 智能增强复核授权显示");
   const aiMeta = (await settings.locator("#ai-meta").textContent()) || "";
-  check(aiMeta.includes("AI 判定：计时器") && aiMeta.includes("轮"), `AI 判定类别与轮数显示（${aiMeta}）`);
+  check(aiMeta.includes("AI 判定：计时器") && aiMeta.includes("共 3 轮"), `AI 判定类别与轮数显示（${aiMeta}）`);
   await settings.click(".ai-confirm");
   await settings.waitForTimeout(360);
   const aiSaved = (await readMock(settings)).settings;
@@ -498,15 +555,69 @@ try {
   check(((afterUndo.aiHistory || [])[0] || {}).undone === true, "撤回后操作记录标记为已撤回");
   check(((await settings.locator("#ai-history").textContent()) || "").includes("已撤回"), "操作记录显示已撤回状态");
   check((await settings.locator("[data-ai-undo]").count()) === 0, "已撤回记录不再显示撤回按钮");
+  const undoneId = ((afterUndo.aiHistory || [])[0] || {}).id;
+  await settings.evaluate((id) => {
+    const box = document.getElementById("ai-history");
+    if (!box) return;
+    const btn = document.createElement("button");
+    btn.id = "dup-undo";
+    btn.setAttribute("data-ai-undo", id || "");
+    box.appendChild(btn);
+  }, undoneId);
+  await settings.click("#dup-undo");
+  await settings.waitForTimeout(260);
+  check(
+    ((await settings.locator("#app-toast").textContent()) || "").includes("已经撤回过了"),
+    "重复撤回提示这条记录已经撤回过了",
+  );
   await page.reload();
   await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
   await page.waitForTimeout(200);
   check(((await page.locator(".w-timer .t-remain").textContent()) || "") === "05:00", "撤回后挂件计时器恢复 05:00");
 
+  // 不可撤回记录有说明时界面显示
+  await settings.evaluate((key) => {
+    const raw = JSON.parse(localStorage.getItem(key) || "{}");
+    raw.aiHistory = [
+      {
+        id: "h-locked",
+        at: "2027-01-01 10:00:00",
+        instruction: "历史记录",
+        mode: "standard",
+        plan: "timer 1m",
+        review: "",
+        authorized: true,
+        rounds: 1,
+        choice: "timer",
+        messages: ["已执行"],
+        undoable: false,
+        undone: false,
+        undo_note: "这条记录已过期，无法撤回",
+        undo_data: "",
+      },
+      ...(raw.aiHistory || []),
+    ];
+    localStorage.setItem(key, JSON.stringify(raw));
+  }, MOCK_KEY);
+  await settings.reload();
+  await settings.waitForSelector(".panel");
+  await settings.click('.nav-item[data-tab="ai"]');
+  await settings.waitForSelector("#ai-history");
+  const lockedHistoryText = (await settings.locator("#ai-history").textContent()) || "";
+  check(
+    lockedHistoryText.includes("不可撤回") && lockedHistoryText.includes("这条记录已过期，无法撤回"),
+    "不可撤回记录显示说明",
+  );
+
   // 数据
   await settings.click('.nav-item[data-tab="data"]');
   await settings.waitForSelector(".usage-grid");
   check(((await settings.locator(".path-list code").first().textContent()) || "").includes("桌面时钟"), "数据页显示路径");
+  await settings.click("#uninstall-btn");
+  await settings.waitForSelector(".modal-box");
+  await settings.keyboard.press("Escape");
+  await settings.waitForTimeout(160);
+  check((await settings.locator(".modal-box").count()) === 0, "卸载对话框按 Esc 关闭");
   await settings.click("#backup-now");
   await settings.waitForTimeout(320);
   check(!!(await readMock(settings)).settings.last_backup, "立即备份记录时间");
@@ -521,6 +632,11 @@ try {
   await settings.waitForSelector(".qr-row img");
   const imgOk = await settings.evaluate(() => Array.from(document.querySelectorAll(".qr-row img")).every((i) => i.complete && i.naturalWidth > 0));
   check(imgOk, "关于页收款码加载");
+  await settings.click(".qr-row img");
+  await settings.waitForSelector(".zoom-mask");
+  await settings.keyboard.press("Escape");
+  await settings.waitForTimeout(120);
+  check((await settings.locator(".zoom-mask").count()) === 0, "收款码放大遮罩按 Esc 关闭");
   check((await settings.locator(".log-item").count()) >= 1, "关于页更新日志");
   check((await settings.locator(".log-item").first().textContent()).includes("0.1.0"), "更新日志含版本号");
   check((await settings.locator("[data-url]").allTextContents()).some((t) => t.includes("便签贴")), "关于页其他作品含便签贴");

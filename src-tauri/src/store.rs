@@ -278,10 +278,8 @@ impl Store {
         s.mode = valid_mode(&s.mode);
         s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
         s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
-        if !s.ai.base_url.is_empty()
-            && !(s.ai.base_url.starts_with("http://") || s.ai.base_url.starts_with("https://"))
-        {
-            return Err("AI 接口地址要以 http:// 或 https:// 开头".into());
+        if !crate::ai::valid_base_url(&s.ai.base_url) {
+            return Err(crate::ai::AI_BASE_URL_ERROR.into());
         }
         if s.ai.base_url.chars().count() > 300 {
             return Err("AI 接口地址太长".into());
@@ -848,7 +846,32 @@ mod tests {
 
         let mut bad = store.settings.clone();
         bad.ai.base_url = "ftp://example.com".into();
-        assert!(store.update_settings(bad).is_err());
+        assert_eq!(store.update_settings(bad).unwrap_err(), crate::ai::AI_BASE_URL_ERROR);
+        let mut plain = store.settings.clone();
+        plain.ai.base_url = "http://example.com/v1".into();
+        assert_eq!(store.update_settings(plain).unwrap_err(), crate::ai::AI_BASE_URL_ERROR);
+        let mut lookalike = store.settings.clone();
+        lookalike.ai.base_url = "http://localhost.evil.com/v1".into();
+        assert!(store.update_settings(lookalike).is_err());
+
+        // 本机调试允许 http://localhost 与 http://127.0.0.1（可带端口和路径）
+        for base in ["http://localhost:11434/v1", "http://127.0.0.1:8080/v1"] {
+            let mut local = store.settings.clone();
+            local.ai.base_url = base.into();
+            local.ai.model = "custom".into();
+            local.ai.api_key = "sk-local".into();
+            let saved = store.update_settings(local).unwrap();
+            assert_eq!(saved.ai.base_url, base);
+        }
+        let mut back = store.settings.clone();
+        back.ai.base_url = " https://example.com/v1/ ".into();
+        back.ai.model = " custom ".into();
+        back.ai.api_key = " sk-secret ".into();
+        let saved = store.update_settings(back).unwrap();
+        assert_eq!(saved.ai.base_url, "https://example.com/v1");
+        assert_eq!(saved.ai.model, "custom");
+        assert_eq!(saved.ai.api_key, "sk-secret");
+
         let mut long = store.settings.clone();
         long.ai.model = "x".repeat(61);
         assert!(store.update_settings(long).is_err());
