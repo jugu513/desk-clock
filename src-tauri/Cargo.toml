@@ -1,6 +1,6 @@
 [package]
 name = "deskclock"
-version = "0.1.0"
+version = "0.1.1"
 description = "桌面时钟"
 authors = ["DeskClock"]
 edition = "2021"

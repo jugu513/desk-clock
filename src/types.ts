@@ -12,10 +12,29 @@ export interface WorldClock {
   tz: string;
 }
 
+export interface PomoTemplateItem {
+  title: string;
+  est: number;
+}
+
+export interface PomoTemplate {
+  name: string;
+  items: PomoTemplateItem[];
+}
+
+export interface PomoTask {
+  id: string;
+  title: string;
+  est: number;
+  done: number;
+  completed: boolean;
+}
+
 export interface Countdown {
   enabled: boolean;
   label: string;
   date: string;
+  yearly?: boolean;
 }
 
 export interface AiSettings {
@@ -79,6 +98,14 @@ export interface Settings {
   pomodoro_break_min: number;
   pomodoro_rounds: number;
   pomo_task: string;
+  pomodoro_long_break_min: number;
+  pomodoro_long_interval: number;
+  pomodoro_auto_next: boolean;
+  pomodoro_warn: boolean;
+  breath_guide: boolean;
+  daily_goal_min: number;
+  timer_countup: boolean;
+  countdowns: Countdown[];
   sound: boolean;
   sound_file: string;
   volume: number;
@@ -92,6 +119,12 @@ export interface Settings {
   last_backup: string | null;
   widget_window: WindowState | null;
   mode: "clock" | "timer" | "pomodoro";
+  bg_noise: string;
+  bg_noise_volume: number;
+  hourly_chime: boolean;
+  auto_quiet: boolean;
+  pomo_tasks: PomoTask[];
+  pomo_templates: PomoTemplate[];
   ai: AiSettings;
 }
 
@@ -101,11 +134,16 @@ export interface TimerSnapshot {
   timer_remaining_ms: number;
   timer_running: boolean;
   timer_started: boolean;
+  timer_countup: boolean;
   pomo_work_ms: number;
   pomo_break_ms: number;
+  pomo_long_break_ms: number;
+  pomo_long_interval: number;
   pomo_rounds: number;
   pomo_round: number;
   pomo_phase: "work" | "break";
+  pomo_long_break: boolean;
+  pomo_auto_next: boolean;
   pomo_remaining_ms: number;
   pomo_running: boolean;
   pomo_started: boolean;

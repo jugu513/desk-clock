@@ -1,9 +1,9 @@
 import { api, onEvent } from "./api";
 import { APP_NAME, APP_VERSION, CHANGELOG, OTHER_WORKS, RELEASES_API, RELEASES_PAGE } from "./config";
-import { recentDays, todayKey } from "./extra";
+import { convertZone, heatmapWeeks, monthMinutes, recentDays, statsCsv, streakDays, todayKey, weekMinutes } from "./extra";
 import { previewSound } from "./sound";
 import { applyAppTheme, WIDGET_COLORS } from "./theme";
-import type { AiHistoryEntry, AiPlan, DataUsage, Settings, Stats, WorldClock } from "./types";
+import type { AiHistoryEntry, AiPlan, Countdown, DataUsage, PomoTask, PomoTemplate, Settings, Stats, WorldClock } from "./types";
 import { $, escapeHtml, formatBytes, formatDateTime, iconSvg, modalConfirm, setupDialog, toast } from "./ui";
 import { windowReady } from "./win";
 
@@ -17,8 +17,8 @@ const AI_CHOICE_LABELS: Record<string, string> = {
   mode: "切换挂件模式",
 };
 
-const AI_BASE_URL_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
-const AI_DISABLED_ERROR = "AI 智能增强未开启，请先到设置里开启";
+const AI_BASE_URL_ERROR = "接口地址需使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+const AI_DISABLED_ERROR = "智能增强未开启，请先到设置里开启";
 const AI_PLAN_STALE_MESSAGE = "指令已修改，请重新生成计划";
 const UPDATE_TIMEOUT_MS = 8000;
 const RELEASE_URL_PREFIX = "https://github.com/jugu513/desk-clock/";
@@ -85,7 +85,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <button class="nav-item" data-tab="general">通用</button>
           <button class="nav-item" data-tab="appearance">外观</button>
           <button class="nav-item" data-tab="timer">计时</button>
-          <button class="nav-item" data-tab="ai">AI 智能增强</button>
+          <button class="nav-item" data-tab="ai">智能增强</button>
           <button class="nav-item" data-tab="data">数据</button>
           <button class="nav-item" data-tab="about">关于</button>
         </nav>
@@ -152,12 +152,12 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>全局热键</h3>
-        <p class="panel-sub">例如 <code>Ctrl+Alt+T</code>，需要包含修饰键（Ctrl / Alt / Shift）。</p>
+        <p class="panel-sub">例如 <code>Ctrl+Alt+T</code>，需含 Ctrl / Alt / Shift</p>
         <div class="form-grid">
           <label>显示 / 隐藏挂件<input type="text" id="hk-toggle" value="${escapeHtml(s.hotkey_toggle)}" /></label>
           <label>开始 / 暂停番茄钟<input type="text" id="hk-pomodoro" value="${escapeHtml(s.hotkey_pomodoro)}" /></label>
         </div>
-        <div class="row-actions"><button class="btn btn-primary" id="save-hotkeys">保存热键</button></div>
+        <div class="row-actions"><button class="btn" id="save-hotkeys">保存热键</button></div>
         ${hotkeyErrors.length ? `<div class="error-box">${hotkeyErrors.map((e) => `<div>${escapeHtml(e)}</div>`).join("")}</div>` : ""}
       </div>
       <div class="panel">
@@ -173,7 +173,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       <header class="topbar"><div><h1>外观</h1><p class="sub">挂件样式、配色和时间显示</p></div></header>
       <div class="panel">
         <h3>窗口主题</h3>
-        <p class="panel-sub">只影响设置窗口。挂件的配色在下面单独选。</p>
+        <p class="panel-sub">仅影响设置窗口</p>
         <div class="seg" id="theme-seg">
           ${(["light", "dark", "system"] as const)
             .map((t) => `<button class="seg-btn ${s.theme === t ? "on" : ""}" data-theme="${t}" aria-pressed="${s.theme === t ? "true" : "false"}">${t === "light" ? "浅色" : t === "dark" ? "深色" : "跟随系统"}</button>`)
@@ -210,7 +210,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>世界时钟</h3>
-        <p class="panel-sub">时钟模式下显示一行各地时间。时区填 IANA 名称，例如 Asia/Tokyo，最多 8 个。</p>
+        <p class="panel-sub">时区填 IANA 名称，如 Asia/Tokyo，最多 8 个。</p>
         <div class="wc-list" id="wc-list">
           ${s.world_clocks
             .map(
@@ -227,13 +227,68 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>倒数日</h3>
-        <label class="switch-row"><div><b>显示倒数日</b><span>时钟模式下显示距目标日期还有多少天，过期显示已过天数</span></div>
-          <input type="checkbox" id="set-countdown-enabled" ${s.countdown.enabled ? "checked" : ""} /></label>
-        <div class="form-grid" style="margin-top:12px">
-          <label>名称<input type="text" id="set-countdown-label" maxlength="24" placeholder="如 发版" value="${escapeHtml(s.countdown.label)}" /></label>
-          <label>目标日期<input type="date" id="set-countdown-date" value="${escapeHtml(s.countdown.date)}" /></label>
+        <p class="panel-sub">最多 8 条，挂件显示最近两条；“每年”按同月同日重复。</p>
+        <div class="cd-list" id="cd-list">
+          ${(s.countdowns || [])
+            .map(
+              (c, i) => `<div class="cd-row" data-cd="${i}">
+            <label class="check"><input type="checkbox" class="cd-on" ${c.enabled ? "checked" : ""} /> 启用</label>
+            <input type="text" class="cd-label" maxlength="24" placeholder="名称，如 发版" value="${escapeHtml(c.label)}" />
+            <input type="date" class="cd-date" value="${escapeHtml(c.date)}" />
+            <label class="check"><input type="checkbox" class="cd-yearly" ${c.yearly ? "checked" : ""} /> 每年</label>
+            <button class="btn btn-sm" data-cd-del="${i}">删除</button>
+          </div>`,
+            )
+            .join("")}
         </div>
+        <div class="row-actions"><button class="btn btn-sm" id="add-cd">添加</button></div>
+      </div>
+      <div class="panel">
+        <h3>时间换算</h3>
+        <p class="panel-sub">填一边的当地时间，换算另一边的当地时间。</p>
+        <div class="form-grid">
+          <label>源时区<select id="convert-from">${cityOptions(s, s.world_clocks[0]?.tz || localTz())}</select></label>
+          <label>目标时区<select id="convert-to">${cityOptions(s, s.world_clocks[1]?.tz || "Asia/Tokyo")}</select></label>
+          <label>源时间<input type="datetime-local" id="convert-at" value="${localInputNow()}" /></label>
+        </div>
+        <div class="row-actions"><button class="btn" id="convert-time">换算</button><span class="muted-line" id="convert-out" aria-live="polite"></span></div>
       </div>`;
+  }
+
+  function localTz(): string {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+    } catch {
+      return "Asia/Shanghai";
+    }
+  }
+
+  function localInputNow(): string {
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function cityOptions(s: Settings, selected: string): string {
+    const seen = new Set<string>();
+    const list: { label: string; tz: string }[] = [{ label: "本机", tz: localTz() }];
+    for (const w of s.world_clocks || []) {
+      if (w.tz && !seen.has(w.tz)) {
+        seen.add(w.tz);
+        list.push({ label: w.label || w.tz, tz: w.tz });
+      }
+    }
+    if (!seen.has(selected) && selected) list.push({ label: selected, tz: selected });
+    return list.map((c) => `<option value="${escapeHtml(c.tz)}" ${c.tz === selected ? "selected" : ""}>${escapeHtml(c.label)}（${escapeHtml(c.tz)}）</option>`).join("");
+  }
+
+  function readCountdowns(): Countdown[] {
+    return Array.from(content.querySelectorAll<HTMLElement>(".cd-row")).map((row) => ({
+      enabled: (row.querySelector(".cd-on") as HTMLInputElement).checked,
+      label: (row.querySelector(".cd-label") as HTMLInputElement).value.trim(),
+      date: (row.querySelector(".cd-date") as HTMLInputElement).value,
+      yearly: (row.querySelector(".cd-yearly") as HTMLInputElement).checked,
+    }));
   }
 
   function readWorldClocks(): WorldClock[] {
@@ -244,16 +299,33 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
   }
 
   function renderStatsPanel(): string {
+    const s = settings!;
     const today = stats?.days?.[todayKey()] || { rounds: 0, minutes: 0 };
     const bars = recentDays(stats, 7);
     const max = Math.max(1, ...bars.map((b) => b.rounds));
+    const weeks = heatmapWeeks(stats, 12);
+    const maxMin = Math.max(30, ...weeks.flat().map((d) => d.minutes));
+    const level = (m: number) => (m <= 0 ? 0 : Math.min(4, Math.ceil((m / maxMin) * 4)));
+    const heat = weeks
+      .map(
+        (col) =>
+          `<div class="hm-col">${col.map((d) => `<span class="hm-cell hm-l${d.future ? "f" : level(d.minutes)}" title="${d.date}${d.future ? "" : ` · ${d.minutes} 分钟`}"></span>`).join("")}</div>`,
+      )
+      .join("");
     return `
       <div class="panel">
         <h3>番茄统计</h3>
         <div class="usage-grid">
           <div><span>今日完成</span><b id="stat-today-rounds">${today.rounds} 轮</b></div>
           <div><span>今日专注</span><b id="stat-today-minutes">${today.minutes} 分钟</b></div>
+          <div><span>本周专注</span><b id="stat-week-minutes">${weekMinutes(stats)} 分钟</b></div>
+          <div><span>本月专注</span><b id="stat-month-minutes">${monthMinutes(stats)} 分钟</b></div>
+          <div><span>连续天数</span><b id="stat-streak">${streakDays(stats)} 天</b></div>
+          <div><span>今日目标</span><b id="stat-goal">${s.daily_goal_min > 0 ? `${today.minutes} / ${s.daily_goal_min} 分钟` : "未设"}</b></div>
         </div>
+        ${s.daily_goal_min > 0 ? `<div class="goal-bar"><i style="width:${Math.min(100, Math.round((today.minutes / s.daily_goal_min) * 100))}%"></i></div>` : ""}
+        <div class="hm-wrap" id="stats-heatmap" aria-label="最近 12 周专注热力图">${heat}</div>
+        <div class="hm-legend"><span>少</span><i class="hm-cell hm-l0"></i><i class="hm-cell hm-l1"></i><i class="hm-cell hm-l2"></i><i class="hm-cell hm-l3"></i><i class="hm-cell hm-l4"></i><span>多</span></div>
         <div class="bars" id="stats-bars">
           ${bars
             .map(
@@ -265,8 +337,15 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
             )
             .join("")}
         </div>
-        <p class="panel-sub" style="margin-top:10px">最近 7 天完成的轮数。每完成一个工作阶段记 1 轮，专注分钟按工作时长累加。</p>
-        <div class="row-actions"><button class="btn" id="clear-stats">清空统计</button></div>
+        <p class="panel-sub" style="margin-top:10px">最近 7 天完成的轮数</p>
+        <div class="row-actions"><button class="btn" id="export-stats">导出 CSV</button><button class="btn" id="clear-stats">清空统计</button></div>
+        <div class="manual-row">
+          <span>手动补录</span>
+          <input type="date" id="manual-date" value="${todayKey()}" aria-label="补录日期" />
+          <input type="number" id="manual-min" min="1" max="600" value="25" aria-label="补录分钟" />
+          <span>分钟</span>
+          <button class="btn btn-sm" id="add-manual">补录</button>
+        </div>
       </div>`;
   }
 
@@ -280,10 +359,25 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <label>工作时长（分钟）<input type="number" id="set-work" min="1" max="180" value="${s.pomodoro_work_min}" /></label>
           <label>休息时长（分钟）<input type="number" id="set-break" min="1" max="60" value="${s.pomodoro_break_min}" /></label>
           <label>轮数<input type="number" id="set-rounds" min="1" max="12" value="${s.pomodoro_rounds}" /></label>
+          <label>长休息（分钟）<input type="number" id="set-long-break" min="1" max="120" value="${s.pomodoro_long_break_min}" /></label>
+          <label>每几轮长休息<input type="number" id="set-long-interval" min="0" max="12" value="${s.pomodoro_long_interval}" /></label>
           <label>当前任务<input type="text" id="set-pomo-task" maxlength="40" placeholder="可留空" value="${escapeHtml(s.pomo_task)}" /></label>
+          <label>每日目标（分钟）<input type="number" id="set-goal" min="0" max="1440" value="${s.daily_goal_min}" /></label>
         </div>
-        <p class="panel-sub">一轮 = 工作 + 休息。工作结束自动进入休息，休息结束自动进入下一轮，全部完成后停止。当前任务会显示在挂件的番茄钟里。</p>
+        <label class="switch-row"><div><b>自动进入下一阶段</b><span>关掉后每轮结束需手动开始</span></div>
+          <input type="checkbox" id="set-pomo-auto" ${s.pomodoro_auto_next ? "checked" : ""} /></label>
+        <label class="switch-row"><div><b>结束前 1 分钟提醒</b><span>剩 1 分钟时提醒一次</span></div>
+          <input type="checkbox" id="set-pomo-warn" ${s.pomodoro_warn ? "checked" : ""} /></label>
+        <label class="switch-row"><div><b>休息呼吸引导</b><span>休息阶段显示 4-7-8 呼吸圆环</span></div>
+          <input type="checkbox" id="set-breath" ${s.breath_guide ? "checked" : ""} /></label>
+        <p class="panel-sub">每几轮长休息填 0 不设长休息。</p>
       </div>
+      <div class="panel">
+        <h3>计时器</h3>
+        <label class="switch-row"><div><b>正计时</b><span>从 0 往上累计</span></div>
+          <input type="checkbox" id="set-countup" ${s.timer_countup ? "checked" : ""} /></label>
+      </div>
+      ${renderTaskPanel()}
       ${renderStatsPanel()}
       <div class="panel">
         <h3>提醒</h3>
@@ -302,11 +396,33 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
               <button class="btn btn-sm" id="preview-sound">试听</button>
               <button class="btn btn-sm" id="clear-sound">清除</button>
             </div>
-            <p class="panel-sub" style="margin:6px 0 0">支持 mp3 / wav / ogg / m4a / aac / flac，单个文件不超过 5 MB。</p>
+            <p class="panel-sub" style="margin:6px 0 0">mp3 / wav / ogg / m4a / aac / flac，最大 5 MB</p>
           </div>
         </div>
+        <h3 style="margin-top:16px">专注背景音</h3>
+        <p class="panel-sub">番茄钟工作阶段播放，休息或暂停时停。</p>
+        <div class="field-row"><span>音色</span>
+          <select id="set-bg-noise">
+            ${[
+              ["none", "关闭"],
+              ["white", "白噪音"],
+              ["pink", "粉噪音"],
+              ["brown", "棕噪音"],
+              ["rain", "雨声"],
+              ["cafe", "咖啡馆"],
+            ]
+              .map(([v, l]) => `<option value="${v}" ${(s.bg_noise || "none") === v ? "selected" : ""}>${l}</option>`)
+              .join("")}
+          </select>
+        </div>
+        <label class="range-row"><span>背景音音量 <b id="noise-vol-val">${s.bg_noise_volume ?? 50}%</b></span>
+          <input type="range" id="set-bg-noise-volume" min="0" max="100" step="5" value="${s.bg_noise_volume ?? 50}" /></label>
+        <label class="switch-row"><div><b>整点报时</b><span>8:00–22:00 整点短促两声，勿扰时段不响</span></div>
+          <input type="checkbox" id="set-hourly-chime" ${s.hourly_chime ? "checked" : ""} /></label>
+        <label class="switch-row"><div><b>专注时静音</b><span>番茄钟工作阶段不响提示音，仍弹通知</span></div>
+          <input type="checkbox" id="set-auto-quiet" ${s.auto_quiet ? "checked" : ""} /></label>
         <h3 style="margin-top:16px">勿扰时段</h3>
-        <p class="panel-sub">时段内到点只弹通知，不响提示音。留空关闭；跨午夜也可以，比如 22:00 到 08:00。</p>
+        <p class="panel-sub">时段内只通知不响铃，可跨午夜。留空关闭。</p>
         <div class="form-grid">
           <label>开始<input type="time" id="set-quiet-start" value="${escapeHtml(s.quiet_start)}" /></label>
           <label>结束<input type="time" id="set-quiet-end" value="${escapeHtml(s.quiet_end)}" /></label>
@@ -314,7 +430,68 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>计时器</h3>
-        <p class="panel-sub">计时器的时长在挂件里设定，或点 1 / 3 / 5 / 10 / 25 分钟预设。当前默认：<b>${s.timer_h} 时 ${s.timer_m} 分 ${s.timer_s} 秒</b>。</p>
+        <p class="panel-sub">时长在挂件里设定。当前默认：<b>${s.timer_h} 时 ${s.timer_m} 分 ${s.timer_s} 秒</b>。</p>
+      </div>`;
+  }
+
+  function parseTplItems(text: string): { title: string; est: number }[] {
+    const out: { title: string; est: number }[] = [];
+    for (const part of text.split(/[,，;；\n]/)) {
+      let seg = part.trim();
+      if (!seg) continue;
+      let est = 1;
+      const m = /\s*(\d{1,2})\s*$/.exec(seg);
+      if (m) {
+        est = Math.min(20, Math.max(1, Number(m[1]) || 1));
+        seg = seg.slice(0, m.index).trim();
+      }
+      if (!seg) continue;
+      out.push({ title: seg.slice(0, 40), est });
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
+
+  function tplText(tpl: PomoTemplate): string {
+    return (tpl.items || []).map((it) => `${it.title} ${it.est}`).join(", ");
+  }
+
+  function renderTaskPanel(): string {
+    const s = settings!;
+    const tasks = s.pomo_tasks || [];
+    const rows = tasks.length
+      ? tasks
+          .map(
+            (t, i) => `<div class="task-row" data-task-row="${escapeHtml(t.id)}">
+          <button class="mini-dot ${t.title === s.pomo_task && !t.completed ? "on" : ""}" data-task-current="${i}" title="设为当前任务" aria-label="设为当前任务" aria-pressed="${t.title === s.pomo_task && !t.completed}">${t.completed ? "✓" : ""}</button>
+          <input type="text" class="task-title ${t.completed ? "done" : ""}" data-task-title="${i}" maxlength="40" value="${escapeHtml(t.title)}" aria-label="任务名" />
+          <input type="number" class="task-num" data-task-est="${i}" min="1" max="20" value="${Math.max(1, t.est || 1)}" aria-label="预计番茄数" />
+          <span class="task-done">${t.done || 0}/${Math.max(1, t.est || 1)}</span>
+          <button class="btn btn-sm" data-task-del="${i}" aria-label="删除任务">删除</button>
+        </div>`,
+          )
+          .join("")
+      : `<div class="muted-line">还没有任务。添加任务后可设为当前任务，每完成一轮自动加一。</div>`;
+    const tpls = s.pomo_templates || [];
+    const tplRows = tpls.length
+      ? tpls
+          .map(
+            (tpl, i) => `<div class="tpl-row" data-tpl-row="${i}">
+          <input type="text" class="tpl-name" data-tpl-name="${i}" maxlength="20" value="${escapeHtml(tpl.name)}" placeholder="模板名" aria-label="模板名" />
+          <input type="text" class="tpl-items" data-tpl-items="${i}" value="${escapeHtml(tplText(tpl))}" placeholder="写周报 2, 复盘 1" aria-label="模板任务" />
+          <button class="btn btn-sm" data-tpl-apply="${i}">套用</button>
+          <button class="btn btn-sm" data-tpl-del="${i}" aria-label="删除模板">删除</button>
+        </div>`,
+          )
+          .join("")
+      : `<div class="muted-line">把常用任务组合存成模板，下次一键带入。</div>`;
+    return `<div class="panel">
+        <h3>今日任务</h3>
+        <div class="task-list" id="task-list">${rows}</div>
+        <div class="row-actions"><button class="btn btn-sm" id="add-task">添加任务</button></div>
+        <h3 class="tpl-title">专注模板</h3>
+        <div class="tpl-list" id="tpl-list">${tplRows}</div>
+        <div class="row-actions"><button class="btn btn-sm" id="add-tpl">添加模板</button></div>
       </div>`;
   }
 
@@ -385,8 +562,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       : "";
     const showBox = !!aiPlan || aiResultMessages.length > 0;
     content.innerHTML = `
-      <header class="topbar"><div><h1>AI 智能增强</h1><p class="sub">用自然语言设置计时器、番茄钟、世界时钟和倒数日</p></div>
-        <div class="toolbar"><button class="btn btn-primary" id="save-ai">保存设置</button></div></header>
+      <header class="topbar"><div><h1>智能增强</h1><p class="sub">用一句话设置计时、番茄钟、世界时钟和倒数日</p></div>
+        <div class="toolbar"><button class="btn" id="save-ai">保存设置</button></div></header>
       <div class="panel">
         <label class="switch-row"><div><b>启用</b><span>关闭后无法生成计划</span></div>
           <input type="checkbox" id="ai-enabled" ${ai.enabled ? "checked" : ""} /></label>
@@ -398,22 +575,21 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <button class="seg-btn ${aiModeDraft === "standard" ? "on" : ""}" data-ai-mode="standard" aria-pressed="${aiModeDraft === "standard" ? "true" : "false"}">标准</button>
           <button class="seg-btn ${aiModeDraft === "precise" ? "on" : ""}" data-ai-mode="precise" aria-pressed="${aiModeDraft === "precise" ? "true" : "false"}">精准</button>
         </div>
-        <p class="panel-sub" style="margin-top:10px">快速：一轮完成；标准：生成后复核一轮（默认）；精准：多轮复核直到通过。</p>
+        <p class="panel-sub" style="margin-top:10px">快速：一轮；标准：复核一轮（默认）；精准：多轮复核</p>
       </div>
       <div class="panel">
         <h3>接口</h3>
-        <p class="panel-sub">默认用内置免费模型（讯飞星火 <code>lite</code>），和北风、微信读书个人版共用配置，不用填写。要换成自己的模型，填下面三项即可（OpenAI 兼容的 <code>/chat/completions</code> 接口）。</p>
+        <p class="panel-sub">留空使用内置模型（讯飞星火 <code>lite</code>），或填写自己的 OpenAI 兼容接口。</p>
         <div class="form-grid">
-          <label>接口地址<input type="text" id="ai-base" placeholder="留空用内置：https://spark-api-open.xf-yun.com/v1" value="${escapeHtml(ai.base_url)}" /></label>
-          <label>模型<input type="text" id="ai-model" placeholder="留空用内置：lite" value="${escapeHtml(ai.model)}" /></label>
-          <label>密钥<input type="password" id="ai-key" placeholder="留空用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
+          <label>接口地址<input type="text" id="ai-base" placeholder="留空使用内置地址" value="${escapeHtml(ai.base_url)}" /></label>
+          <label>模型<input type="text" id="ai-model" placeholder="留空使用内置模型" value="${escapeHtml(ai.model)}" /></label>
+          <label>密钥<input type="password" id="ai-key" placeholder="留空使用内置密钥" value="${escapeHtml(ai.api_key)}" /></label>
         </div>
-        <p class="panel-sub">只做纯文本对话，不读图片。密钥只存在本机 <code>settings.json</code>，备份和导出不带密钥。</p>
+        <p class="panel-sub">只发送文字。密钥存于本机 <code>settings.json</code>，备份与导出不含密钥。</p>
       </div>
       <div class="panel">
         <h3>快捷指令</h3>
-        <p class="panel-sub">用一句话设置计时器、番茄钟、世界时钟或倒数日，确认计划后才会执行。</p>
-        <div class="ai-samples">
+                <div class="ai-samples">
           <button class="btn btn-sm" data-ai-sample="设置一个 25 分钟计时器">25 分钟计时器</button>
           <button class="btn btn-sm" data-ai-sample="开始 4 轮番茄钟，任务写周报">番茄钟</button>
           <button class="btn btn-sm" data-ai-sample="添加东京世界时钟">东京世界时钟</button>
@@ -434,7 +610,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>操作记录</h3>
-        <p class="panel-sub">每次执行都会留一条记录，最多 100 条；可撤回最近的操作，恢复执行前的设置和计时默认值。</p>
+        <p class="panel-sub">最多 100 条，可撤回并恢复执行前的设置。</p>
         <div class="ai-history" id="ai-history">${renderAiHistory()}</div>
       </div>`;
   }
@@ -443,7 +619,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const s = settings!;
     const u = usage;
     content.innerHTML = `
-      <header class="topbar"><div><h1>数据</h1><p class="sub">所有内容都在本机，不上传</p></div>
+      <header class="topbar"><div><h1>数据</h1><p class="sub">数据保存在本机</p></div>
         <div class="toolbar"><button class="btn" id="refresh-usage">刷新占用</button></div></header>
       <div class="panel">
         <h3>占用</h3>
@@ -460,7 +636,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <div><span>缓存目录</span><code>${escapeHtml(u?.paths.webview_dir || "")}</code><button class="btn btn-sm" data-folder="webview">打开</button></div>
         </div>
         <div class="row-actions wrap">
-          <button class="btn btn-primary" id="backup-now">立即备份</button>
+          <button class="btn" id="backup-now">备份</button>
           <button class="btn" id="export-all">导出全部（zip）</button>
           <button class="btn" id="import-all">导入（zip）</button>
           <button class="btn" id="clear-backups">清理旧备份</button>
@@ -470,12 +646,12 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>修改数据文件夹</h3>
-        <p class="panel-sub">默认在 AppData。改到别的文件夹时，请选一个空文件夹，现有备份会一起移过去。</p>
+        <p class="panel-sub">改目录时请选空文件夹，现有数据会移过去。</p>
         <div class="row-input"><input type="text" id="new-data-dir" placeholder="例如 D:\\桌面时钟数据" value="${escapeHtml(s.data_dir || "")}" /><button class="btn" id="apply-data-dir">应用</button></div>
       </div>
       <div class="panel danger-zone">
         <h3>卸载</h3>
-        <p class="panel-sub">删除桌面、开始菜单、启动文件夹里的快捷方式和程序文件。之后会询问是否同时删除数据。</p>
+        <p class="panel-sub">删除快捷方式和程序文件，之后可选择是否保留数据。</p>
         <button class="btn btn-danger" id="uninstall-btn">卸载${APP_NAME}</button>
       </div>`;
   }
@@ -486,7 +662,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <div class="toolbar"><button class="btn" id="check-update">检查更新</button></div></header>
       <div class="panel">
         <h3>${APP_NAME}</h3>
-        <p class="panel-sub">桌面上的时钟挂件，带计时器和番茄钟。不联网也能用。</p>
+        <p class="panel-sub">桌面时钟挂件，含计时器、番茄钟和世界时钟。</p>
         <div class="update-result" id="update-result"></div>
       </div>
       <div class="panel">
@@ -537,7 +713,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       if (latest && versionNewer(latest, APP_VERSION)) {
         const rawUrl = String(data.html_url || "");
         const url = rawUrl.startsWith(RELEASE_URL_PREFIX) ? rawUrl : RELEASES_PAGE;
-        box.innerHTML = `发现新版本 v${escapeHtml(latest)} <button class="btn btn-sm" data-url="${escapeHtml(url)}">去下载</button>`;
+        box.innerHTML = `发现新版本 v${escapeHtml(latest)} <button class="btn btn-sm" data-url="${escapeHtml(url)}">下载</button>`;
       } else {
         box.textContent = "已经是最新版本。";
       }
@@ -706,7 +882,23 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       void save({ world_clocks: next }, "已删除");
       return;
     }
+    const cdDel = t.closest("[data-cd-del]") as HTMLElement | null;
+    if (cdDel?.dataset.cdDel) {
+      const idx = Number(cdDel.dataset.cdDel);
+      const next = (settings?.countdowns || []).filter((_, i) => i !== idx);
+      void save({ countdowns: next }, "已删除");
+      return;
+    }
     const id = t.id;
+    if (id === "add-cd") {
+      const list = settings?.countdowns || [];
+      if (list.length >= 8) {
+        toast("最多 8 条倒数日");
+        return;
+      }
+      void save({ countdowns: [...list, { enabled: true, label: "", date: "", yearly: false }] }, "已添加");
+      return;
+    }
     if (id === "add-wc") {
       const list = settings?.world_clocks || [];
       if (list.length >= 8) {
@@ -734,6 +926,101 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       void previewSound("timer_done", path, settings.volume);
       return;
     }
+    if (id === "add-manual") {
+      const date = (document.getElementById("manual-date") as HTMLInputElement)?.value || todayKey();
+      const mins = Math.min(600, Math.max(1, Math.round(Number((document.getElementById("manual-min") as HTMLInputElement)?.value) || 25)));
+      void api
+        .recordManual(date, mins)
+        .then((next) => {
+          stats = next;
+          render();
+          toast("已补录");
+        })
+        .catch((err) => toast(String(err)));
+      return;
+    }
+    if (id === "export-stats") {
+      try {
+        const blob = new Blob([statsCsv(stats)], { type: "text/csv;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `focus-stats-${todayKey()}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        toast("已导出 CSV");
+      } catch (err) {
+        toast(String(err));
+      }
+      return;
+    }
+    if (id === "add-task" && settings) {
+      const title = `新任务 ${(settings.pomo_tasks || []).length + 1}`;
+      const task: PomoTask = { id: `t${Date.now()}`, title, est: 2, done: 0, completed: false };
+      void save({ pomo_tasks: [...(settings.pomo_tasks || []), task] }, "已添加");
+      return;
+    }
+    if (id === "add-tpl" && settings) {
+      const n = (settings.pomo_templates || []).length;
+      const tpl: PomoTemplate = { name: `模板 ${n + 1}`, items: [{ title: "新任务", est: 2 }] };
+      void save({ pomo_templates: [...(settings.pomo_templates || []), tpl] }, "已添加");
+      return;
+    }
+    if (id === "convert-time") {
+      const from = (document.getElementById("convert-from") as HTMLSelectElement)?.value || localTz();
+      const to = (document.getElementById("convert-to") as HTMLSelectElement)?.value || "Asia/Tokyo";
+      const at = (document.getElementById("convert-at") as HTMLInputElement)?.value || "";
+      const r = convertZone(from, to, at);
+      const out = document.getElementById("convert-out");
+      if (out) out.textContent = r.ok ? `= ${r.text}` : r.text;
+      return;
+    }
+    const tplDel = t.closest("[data-tpl-del]") as HTMLElement | null;
+    if (tplDel && settings) {
+      const i = Number(tplDel.dataset.tplDel);
+      void save({ pomo_templates: (settings.pomo_templates || []).filter((_, idx) => idx !== i) }, "已删除");
+      return;
+    }
+    const tplApply = t.closest("[data-tpl-apply]") as HTMLElement | null;
+    if (tplApply && settings) {
+      const row = tplApply.closest("[data-tpl-row]") as HTMLElement | null;
+      if (!row) return;
+      const nameEl = row.querySelector("[data-tpl-name]") as HTMLInputElement | null;
+      const itemsEl = row.querySelector("[data-tpl-items]") as HTMLInputElement | null;
+      const items = parseTplItems(itemsEl?.value || "");
+      if (!items.length) {
+        toast("模板里还没有任务");
+        return;
+      }
+      const stamp = Date.now();
+      const added: PomoTask[] = items.map((it, k) => ({
+        id: `t${stamp}${k}`,
+        title: it.title,
+        est: it.est,
+        done: 0,
+        completed: false,
+      }));
+      const merged = (settings.pomo_templates || []).map((x, idx) => ({
+        name: idx === Number(tplApply.dataset.tplApply) ? (nameEl?.value.trim() || x.name).slice(0, 20) : x.name,
+        items: idx === Number(tplApply.dataset.tplApply) ? items : x.items,
+      }));
+      void save({ pomo_tasks: [...(settings.pomo_tasks || []), ...added], pomo_task: added[0].title, pomo_templates: merged }, "已套用");
+      return;
+    }
+    const taskDel = t.closest("[data-task-del]") as HTMLElement | null;
+    if (taskDel && settings) {
+      const i = Number(taskDel.dataset.taskDel);
+      void save({ pomo_tasks: (settings.pomo_tasks || []).filter((_, idx) => idx !== i) }, "已删除");
+      return;
+    }
+    const taskCur = t.closest("[data-task-current]") as HTMLElement | null;
+    if (taskCur && settings) {
+      const i = Number(taskCur.dataset.taskCurrent);
+      const tk = (settings.pomo_tasks || [])[i];
+      if (tk) void save({ pomo_task: tk.title }, "已设为当前任务");
+      return;
+    }
     if (id === "clear-stats") {
       void (async () => {
         const ok = await modalConfirm({ title: "清空统计", message: "删除全部番茄钟统计记录，不能恢复。", confirmText: "清空", danger: true });
@@ -758,15 +1045,15 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         return;
       }
       if (aiCharLen(base) > 300) {
-        toast("AI 接口地址太长");
+        toast("接口地址太长");
         return;
       }
       if (aiCharLen(model) > 60) {
-        toast("AI 模型名太长，最多 60 个字符");
+        toast("模型名最多 60 个字符");
         return;
       }
       if (aiCharLen(key) > 200) {
-        toast("AI 密钥太长");
+        toast("密钥太长");
         return;
       }
       void save(
@@ -975,9 +1262,45 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     if (t.id === "set-quiet-start") void save({ quiet_start: t.value }, "已保存");
     if (t.id === "set-quiet-end") void save({ quiet_end: t.value }, "已保存");
     if (t.id === "set-pomo-task") void save({ pomo_task: t.value.trim() }, "已保存");
-    if (t.id === "set-countdown-enabled" && settings) void save({ countdown: { ...settings.countdown, enabled: t.checked } });
-    if (t.id === "set-countdown-label" && settings) void save({ countdown: { ...settings.countdown, label: t.value.trim() } }, "已保存");
-    if (t.id === "set-countdown-date" && settings) void save({ countdown: { ...settings.countdown, date: t.value } }, "已保存");
+    if (t.id === "set-bg-noise") void save({ bg_noise: t.value }, "已保存");
+    if (t.id === "set-bg-noise-volume") void save({ bg_noise_volume: Math.min(100, Math.max(0, Number(t.value) || 0)) });
+    if (t.id === "set-hourly-chime") void save({ hourly_chime: t.checked }, "已保存");
+    if (t.id === "set-auto-quiet") void save({ auto_quiet: t.checked }, "已保存");
+    if ((t.dataset.tplName !== undefined || t.dataset.tplItems !== undefined) && settings) {
+      const i = Number(t.dataset.tplName ?? t.dataset.tplItems);
+      const row = t.closest("[data-tpl-row]") as HTMLElement | null;
+      if (!row) return;
+      const nameEl = row.querySelector("[data-tpl-name]") as HTMLInputElement | null;
+      const itemsEl = row.querySelector("[data-tpl-items]") as HTMLInputElement | null;
+      const items = parseTplItems(itemsEl?.value || "");
+      const list = (settings.pomo_templates || []).map((x, idx) =>
+        idx === i ? { name: (nameEl?.value.trim() || x.name).slice(0, 20), items: items.length ? items : x.items } : x,
+      );
+      void save({ pomo_templates: list }, "已保存");
+    }
+    if (t.dataset.taskTitle !== undefined && settings) {
+      const i = Number(t.dataset.taskTitle);
+      const list = (settings.pomo_tasks || []).map((x) => ({ ...x }));
+      if (list[i]) {
+        const old = list[i].title;
+        list[i].title = t.value.trim() || old;
+        const patch: Partial<Settings> = { pomo_tasks: list };
+        if (settings.pomo_task === old) patch.pomo_task = list[i].title;
+        void save(patch, "已保存");
+      }
+    }
+    if (t.dataset.taskEst !== undefined && settings) {
+      const i = Number(t.dataset.taskEst);
+      const list = (settings.pomo_tasks || []).map((x) => ({ ...x }));
+      if (list[i]) {
+        list[i].est = Math.min(20, Math.max(1, Number(t.value) || 1));
+        list[i].completed = (list[i].done || 0) >= list[i].est;
+        void save({ pomo_tasks: list }, "已保存");
+      }
+    }
+    if (t.classList.contains("cd-on") || t.classList.contains("cd-label") || t.classList.contains("cd-date") || t.classList.contains("cd-yearly")) {
+      void save({ countdowns: readCountdowns() }, "已保存");
+    }
     if (t.classList.contains("wc-label") || t.classList.contains("wc-tz")) {
       void save({ world_clocks: readWorldClocks() }, "已保存");
     }
@@ -985,6 +1308,13 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     if (t.id === "set-work") void save({ pomodoro_work_min: Math.min(180, Math.max(1, Number(t.value) || 25)) }, "已保存");
     if (t.id === "set-break") void save({ pomodoro_break_min: Math.min(60, Math.max(1, Number(t.value) || 5)) }, "已保存");
     if (t.id === "set-rounds") void save({ pomodoro_rounds: Math.min(12, Math.max(1, Number(t.value) || 4)) }, "已保存");
+    if (t.id === "set-long-break") void save({ pomodoro_long_break_min: Math.min(120, Math.max(1, Number(t.value) || 15)) }, "已保存");
+    if (t.id === "set-long-interval") void save({ pomodoro_long_interval: Math.min(12, Math.max(0, Number(t.value) || 0)) }, "已保存");
+    if (t.id === "set-pomo-auto" && settings) void save({ pomodoro_auto_next: t.checked }, "已保存");
+    if (t.id === "set-pomo-warn" && settings) void save({ pomodoro_warn: t.checked }, "已保存");
+    if (t.id === "set-countup" && settings) void save({ timer_countup: t.checked }, "已保存");
+    if (t.id === "set-goal") void save({ daily_goal_min: Math.min(1440, Math.max(0, Math.round(Number(t.value) || 0))) }, "已保存");
+    if (t.id === "set-breath" && settings) void save({ breath_guide: t.checked }, "已保存");
   });
 
   root.addEventListener("input", (e) => {
@@ -1004,6 +1334,11 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       if (label) label.textContent = `${t.value}%`;
       if (settings) settings.volume = Math.min(100, Math.max(0, Number(t.value) || 0));
     }
+    if (t.id === "set-bg-noise-volume") {
+      const label = document.getElementById("noise-vol-val");
+      if (label) label.textContent = `${t.value}%`;
+      if (settings) settings.bg_noise_volume = Math.min(100, Math.max(0, Number(t.value) || 0));
+    }
     if (t.classList.contains("ai-input")) {
       aiDraftInstruction = t.value;
       if (aiPlan) invalidateAiPlan();
@@ -1017,6 +1352,9 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     }
     if (t.id === "set-volume" && settings) {
       void save({ volume: settings.volume });
+    }
+    if (t.id === "set-bg-noise-volume" && settings) {
+      void save({ bg_noise_volume: settings.bg_noise_volume });
     }
   });
 

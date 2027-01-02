@@ -29,6 +29,8 @@ pub enum TimerEvent {
     WorkDone { round: u32 },
     /// 休息结束，已切到第 round 轮工作
     BreakDone { round: u32 },
+    /// 当前阶段还剩 1 分钟
+    PomoWarn { phase: String },
     /// 全部轮次完成
     PomodoroDone,
 }
@@ -39,6 +41,7 @@ impl TimerEvent {
             TimerEvent::TimerDone => "timer_done",
             TimerEvent::WorkDone { .. } => "work_done",
             TimerEvent::BreakDone { .. } => "break_done",
+            TimerEvent::PomoWarn { .. } => "pomo_warn",
             TimerEvent::PomodoroDone => "pomodoro_done",
         }
     }
@@ -66,6 +69,8 @@ pub struct SessionState {
     pub timer_started: bool,
     #[serde(default)]
     pub timer_end_ms: Option<i64>,
+    #[serde(default)]
+    pub timer_countup: bool,
     #[serde(default)]
     pub pomo_work_ms: u64,
     #[serde(default)]
@@ -99,6 +104,7 @@ impl Default for SessionState {
             timer_running: false,
             timer_started: false,
             timer_end_ms: None,
+            timer_countup: false,
             pomo_work_ms: 0,
             pomo_break_ms: 0,
             pomo_rounds: 0,
@@ -121,8 +127,14 @@ pub struct TimerEngine {
     timer_end_ms: Option<i64>,
     pub timer_running: bool,
     pub timer_started: bool,
+    pub timer_countup: bool,
     pub pomo_work_ms: u64,
     pub pomo_break_ms: u64,
+    pub pomo_long_break_ms: u64,
+    pub pomo_long_interval: u32,
+    pub pomo_auto_next: bool,
+    pub pomo_warn: bool,
+    pomo_warned: bool,
     pub pomo_rounds: u32,
     pub pomo_round: u32,
     pub pomo_phase: String,
@@ -143,8 +155,14 @@ impl TimerEngine {
             timer_end_ms: None,
             timer_running: false,
             timer_started: false,
+            timer_countup: false,
             pomo_work_ms: 0,
             pomo_break_ms: 0,
+            pomo_long_break_ms: 0,
+            pomo_long_interval: 4,
+            pomo_auto_next: true,
+            pomo_warn: true,
+            pomo_warned: false,
             pomo_rounds: 1,
             pomo_round: 1,
             pomo_phase: "work".into(),
@@ -163,24 +181,41 @@ impl TimerEngine {
     pub fn apply_settings(&mut self, s: &Settings) {
         let work = s.pomodoro_work_min.clamp(1, 180) as u64 * 60_000;
         let brk = s.pomodoro_break_min.clamp(1, 60) as u64 * 60_000;
+        let long_brk = s.pomodoro_long_break_min.clamp(1, 120) as u64 * 60_000;
+        let long_interval = s.pomodoro_long_interval.min(12);
         let rounds = s.pomodoro_rounds.clamp(1, 12);
         let timer_total = timer_ms(s.timer_h, s.timer_m, s.timer_s).max(1000);
 
+        let was_countup = self.timer_countup;
         if !self.timer_running && self.timer_remaining_ms == self.timer_total_ms {
-            self.timer_remaining_ms = timer_total;
+            self.timer_remaining_ms = if s.timer_countup { 0 } else { timer_total };
         }
         self.timer_total_ms = timer_total;
+        self.timer_countup = s.timer_countup;
+        if was_countup != s.timer_countup && !self.timer_running {
+            self.timer_started = false;
+            self.timer_end_ms = None;
+            self.timer_remaining_ms = if s.timer_countup { 0 } else { timer_total };
+        }
 
-        let phase_dur = if self.pomo_phase == "break" {
-            self.pomo_break_ms
-        } else {
-            self.pomo_work_ms
-        };
-        if !self.pomo_running && self.pomo_remaining_ms == phase_dur {
-            self.pomo_remaining_ms = if self.pomo_phase == "break" { brk } else { work };
+        let old_phase = self.pomo_phase_ms();
+        if !self.pomo_running && self.pomo_remaining_ms == old_phase {
+            self.pomo_remaining_ms = if self.pomo_phase == "break" {
+                if self.pomo_round > 0 && long_interval > 0 && self.pomo_round % long_interval == 0 {
+                    long_brk
+                } else {
+                    brk
+                }
+            } else {
+                work
+            };
         }
         self.pomo_work_ms = work;
         self.pomo_break_ms = brk;
+        self.pomo_long_break_ms = long_brk;
+        self.pomo_long_interval = long_interval;
+        self.pomo_auto_next = s.pomodoro_auto_next;
+        self.pomo_warn = s.pomodoro_warn;
         self.pomo_rounds = rounds;
         self.pomo_task = truncate_chars(&s.pomo_task, MAX_POMO_TASK_CHARS);
         if self.pomo_round > rounds {
@@ -215,9 +250,14 @@ impl TimerEngine {
         Ok(())
     }
 
+    /// 倒计时返回剩余毫秒；正计时返回已累计毫秒
     fn current_timer_remaining(&self, now: i64) -> u64 {
         if self.timer_running {
-            self.timer_end_ms.map(|e| (e - now).max(0) as u64).unwrap_or(0)
+            if self.timer_countup {
+                self.timer_end_ms.map(|s| (now - s).max(0) as u64).unwrap_or(self.timer_remaining_ms)
+            } else {
+                self.timer_end_ms.map(|e| (e - now).max(0) as u64).unwrap_or(0)
+            }
         } else {
             self.timer_remaining_ms
         }
@@ -233,6 +273,12 @@ impl TimerEngine {
 
     pub fn timer_start(&mut self, now: i64) {
         if self.timer_running {
+            return;
+        }
+        if self.timer_countup {
+            self.timer_running = true;
+            self.timer_started = true;
+            self.timer_end_ms = Some(now - self.timer_remaining_ms as i64);
             return;
         }
         if self.timer_remaining_ms == 0 {
@@ -267,12 +313,27 @@ impl TimerEngine {
         self.timer_running = false;
         self.timer_started = false;
         self.timer_end_ms = None;
-        self.timer_remaining_ms = self.timer_total_ms;
+        self.timer_remaining_ms = if self.timer_countup { 0 } else { self.timer_total_ms };
+    }
+
+    /// 当前轮结束后是否进入长休息
+    pub fn pomo_is_long_break(&self) -> bool {
+        self.pomo_long_interval > 0
+            && self.pomo_round > 0
+            && self.pomo_round % self.pomo_long_interval == 0
+    }
+
+    fn pomo_break_for(&self, round: u32) -> u64 {
+        if self.pomo_long_interval > 0 && round > 0 && round % self.pomo_long_interval == 0 {
+            self.pomo_long_break_ms.max(self.pomo_break_ms)
+        } else {
+            self.pomo_break_ms
+        }
     }
 
     fn pomo_phase_ms(&self) -> u64 {
         if self.pomo_phase == "break" {
-            self.pomo_break_ms
+            self.pomo_break_for(self.pomo_round)
         } else {
             self.pomo_work_ms
         }
@@ -284,6 +345,7 @@ impl TimerEngine {
         }
         if self.pomo_remaining_ms == 0 {
             self.pomo_remaining_ms = self.pomo_phase_ms();
+            self.pomo_warned = false;
         }
         if self.pomo_remaining_ms == 0 {
             return;
@@ -319,12 +381,13 @@ impl TimerEngine {
         self.pomo_phase = "work".into();
         self.pomo_remaining_ms = self.pomo_work_ms;
         self.pomo_done = false;
+        self.pomo_warned = false;
     }
 
     pub fn pomodoro_skip(&mut self, now: i64) {
         if self.pomo_phase == "work" {
             self.pomo_phase = "break".into();
-            self.pomo_remaining_ms = self.pomo_break_ms;
+            self.pomo_remaining_ms = self.pomo_break_for(self.pomo_round);
         } else if self.pomo_round >= self.pomo_rounds {
             self.pomo_running = false;
             self.pomo_end_ms = None;
@@ -341,6 +404,7 @@ impl TimerEngine {
         }
         self.pomo_done = false;
         self.pomo_started = false;
+        self.pomo_warned = false;
         if self.pomo_running {
             self.pomo_started = true;
             self.pomo_end_ms = Some(now + self.pomo_remaining_ms as i64);
@@ -349,7 +413,7 @@ impl TimerEngine {
 
     pub fn tick(&mut self, now: i64) -> Vec<TimerEvent> {
         let mut events = Vec::new();
-        if self.timer_running && self.current_timer_remaining(now) == 0 {
+        if !self.timer_countup && self.timer_running && self.current_timer_remaining(now) == 0 {
             self.timer_running = false;
             self.timer_started = false;
             self.timer_end_ms = None;
@@ -359,10 +423,18 @@ impl TimerEngine {
         if self.pomo_running && self.current_pomo_remaining(now) == 0 {
             if self.pomo_phase == "work" {
                 let round = self.pomo_round;
+                let brk = self.pomo_break_for(round);
                 self.pomo_phase = "break".into();
-                self.pomo_remaining_ms = self.pomo_break_ms;
-                self.pomo_end_ms = Some(now + self.pomo_break_ms as i64);
-                self.pomo_started = true;
+                self.pomo_remaining_ms = brk;
+                self.pomo_warned = false;
+                if self.pomo_auto_next {
+                    self.pomo_end_ms = Some(now + brk as i64);
+                    self.pomo_started = true;
+                } else {
+                    self.pomo_running = false;
+                    self.pomo_end_ms = None;
+                    self.pomo_started = false;
+                }
                 events.push(TimerEvent::WorkDone { round });
             } else if self.pomo_round >= self.pomo_rounds {
                 self.pomo_running = false;
@@ -372,14 +444,28 @@ impl TimerEngine {
                 self.pomo_remaining_ms = self.pomo_work_ms;
                 self.pomo_started = false;
                 self.pomo_done = true;
+                self.pomo_warned = false;
                 events.push(TimerEvent::PomodoroDone);
             } else {
                 self.pomo_round += 1;
                 self.pomo_phase = "work".into();
                 self.pomo_remaining_ms = self.pomo_work_ms;
-                self.pomo_end_ms = Some(now + self.pomo_work_ms as i64);
-                self.pomo_started = true;
+                self.pomo_warned = false;
+                if self.pomo_auto_next {
+                    self.pomo_end_ms = Some(now + self.pomo_work_ms as i64);
+                    self.pomo_started = true;
+                } else {
+                    self.pomo_running = false;
+                    self.pomo_end_ms = None;
+                    self.pomo_started = false;
+                }
                 events.push(TimerEvent::BreakDone { round: self.pomo_round });
+            }
+        } else if self.pomo_running && self.pomo_warn && !self.pomo_warned {
+            let rem = self.current_pomo_remaining(now);
+            if self.pomo_phase_ms() > 60_000 && rem > 0 && rem <= 60_000 {
+                self.pomo_warned = true;
+                events.push(TimerEvent::PomoWarn { phase: self.pomo_phase.clone() });
             }
         }
         events
@@ -394,6 +480,7 @@ impl TimerEngine {
             timer_running: self.timer_running,
             timer_started: self.timer_started,
             timer_end_ms: self.timer_end_ms,
+            timer_countup: self.timer_countup,
             pomo_work_ms: self.pomo_work_ms,
             pomo_break_ms: self.pomo_break_ms,
             pomo_rounds: self.pomo_rounds,
@@ -413,7 +500,7 @@ impl TimerEngine {
         if self.pomo_phase == "work" {
             let round = self.pomo_round;
             self.pomo_phase = "break".into();
-            self.pomo_remaining_ms = self.pomo_break_ms;
+            self.pomo_remaining_ms = self.pomo_break_for(round);
             self.pomo_running = false;
             self.pomo_started = false;
             self.pomo_end_ms = None;
@@ -454,6 +541,7 @@ impl TimerEngine {
             e.pomo_task = truncate_chars(&s.pomo_task, MAX_POMO_TASK_CHARS);
         }
 
+        e.timer_countup = e.timer_countup || s.timer_countup;
         // 计时器：只有开始过才恢复
         if s.timer_started || s.timer_running {
             let total = if s.timer_total_ms > 0 {
@@ -462,7 +550,23 @@ impl TimerEngine {
                 e.timer_total_ms
             };
             e.timer_total_ms = total;
-            if s.timer_running {
+            let countup = s.timer_countup || e.timer_countup;
+            e.timer_countup = countup;
+            if countup {
+                // 正计时：timer_end_ms 存开始时刻
+                if s.timer_running {
+                    let elapsed = s.timer_end_ms.map(|st| (now - st).max(0) as u64).unwrap_or(s.timer_remaining_ms);
+                    e.timer_running = true;
+                    e.timer_started = true;
+                    e.timer_end_ms = Some(now - elapsed as i64);
+                    e.timer_remaining_ms = elapsed;
+                } else {
+                    e.timer_remaining_ms = s.timer_remaining_ms;
+                    e.timer_started = s.timer_started && s.timer_remaining_ms > 0;
+                    e.timer_running = false;
+                    e.timer_end_ms = None;
+                }
+            } else if s.timer_running {
                 match s.timer_end_ms {
                     Some(end) if end > now => {
                         e.timer_running = true;
@@ -536,11 +640,16 @@ impl TimerEngine {
             timer_remaining_ms: ceil_sec(self.current_timer_remaining(now)),
             timer_running: self.timer_running,
             timer_started: self.timer_started,
+            timer_countup: self.timer_countup,
             pomo_work_ms: self.pomo_work_ms,
             pomo_break_ms: self.pomo_break_ms,
+            pomo_long_break_ms: self.pomo_long_break_ms,
+            pomo_long_interval: self.pomo_long_interval,
             pomo_rounds: self.pomo_rounds,
             pomo_round: self.pomo_round,
             pomo_phase: self.pomo_phase.clone(),
+            pomo_long_break: self.pomo_phase == "break" && self.pomo_is_long_break(),
+            pomo_auto_next: self.pomo_auto_next,
             pomo_remaining_ms: ceil_sec(self.current_pomo_remaining(now)),
             pomo_running: self.pomo_running,
             pomo_started: self.pomo_started,
@@ -941,4 +1050,104 @@ mod tests {
         assert_eq!(timer_ms(1, 2, 3), 3_723_000);
         assert_eq!(timer_ms(200, 99, 99), 99 * 3_600_000 + 59 * 60_000 + 59_000);
     }
+    #[test]
+    fn pomodoro_long_break_and_auto_next_off() {
+        let mut s = settings();
+        s.pomodoro_work_min = 1;
+        s.pomodoro_break_min = 1;
+        s.pomodoro_long_break_min = 3;
+        s.pomodoro_long_interval = 2;
+        s.pomodoro_rounds = 3;
+        let mut e = TimerEngine::from_settings(&s);
+        e.pomodoro_start(0);
+        assert_eq!(e.tick(60_000), vec![TimerEvent::WorkDone { round: 1 }]);
+        assert_eq!(e.pomo_remaining_ms, 60_000);
+        assert!(!e.snapshot(60_000).pomo_long_break);
+        assert_eq!(e.tick(120_000), vec![TimerEvent::BreakDone { round: 2 }]);
+        assert_eq!(e.tick(180_000), vec![TimerEvent::WorkDone { round: 2 }]);
+        assert!(e.snapshot(180_000).pomo_long_break);
+        assert_eq!(e.pomo_remaining_ms, 180_000);
+
+        // 关掉自动进入下一阶段：阶段结束停住，等手动开始
+        let mut s2 = s.clone();
+        s2.pomodoro_auto_next = false;
+        s2.pomodoro_long_interval = 0;
+        s2.pomodoro_rounds = 2;
+        let mut e2 = TimerEngine::from_settings(&s2);
+        e2.pomodoro_start(0);
+        assert_eq!(e2.tick(60_000), vec![TimerEvent::WorkDone { round: 1 }]);
+        assert!(!e2.pomo_running);
+        assert_eq!(e2.pomo_phase, "break");
+        assert_eq!(e2.snapshot(120_000).pomo_remaining_ms, 60_000);
+        e2.pomodoro_start(120_000);
+        assert_eq!(e2.tick(180_000), vec![TimerEvent::BreakDone { round: 2 }]);
+        assert!(!e2.pomo_running);
+        assert_eq!(e2.pomo_phase, "work");
+        assert_eq!(e2.snapshot(180_000).pomo_remaining_ms, 60_000);
+    }
+
+    #[test]
+    fn pomodoro_warn_one_minute_before_end() {
+        let mut s = settings();
+        s.pomodoro_work_min = 25;
+        s.pomodoro_warn = true;
+        let mut e = TimerEngine::from_settings(&s);
+        e.pomodoro_start(0);
+        assert!(e.tick(60_000).is_empty());
+        assert_eq!(e.tick(24 * 60_000), vec![TimerEvent::PomoWarn { phase: "work".into() }]);
+        assert!(e.tick(24 * 60_000 + 500).is_empty());
+        assert!(e.tick(25 * 60_000).contains(&TimerEvent::WorkDone { round: 1 }));
+
+        let mut off = s.clone();
+        off.pomodoro_warn = false;
+        let mut e2 = TimerEngine::from_settings(&off);
+        e2.pomodoro_start(0);
+        assert!(e2.tick(24 * 60_000).is_empty());
+    }
+
+    #[test]
+    fn timer_countup_counts_up_and_never_finishes() {
+        let mut s = settings();
+        s.timer_countup = true;
+        let mut e = TimerEngine::from_settings(&s);
+        assert_eq!(e.snapshot(0).timer_remaining_ms, 0);
+        assert!(e.snapshot(0).timer_countup);
+        e.timer_start(1_000);
+        assert_eq!(e.snapshot(1_000).timer_remaining_ms, 0);
+        assert_eq!(e.snapshot(5_000).timer_remaining_ms, 4_000);
+        assert!(e.tick(10 * 60_000).is_empty());
+        assert!(e.timer_running);
+        e.timer_pause(6_000);
+        assert_eq!(e.snapshot(9_000).timer_remaining_ms, 5_000);
+        e.timer_reset();
+        assert_eq!(e.snapshot(9_000).timer_remaining_ms, 0);
+        assert!(!e.timer_started);
+    }
+
+    #[test]
+    fn countup_session_restores_elapsed_and_active_countdowns() {
+        use crate::models::{active_countdowns, Countdown};
+        let mut s = settings();
+        s.timer_countup = true;
+        let mut e = TimerEngine::from_settings(&s);
+        e.timer_start(10_000);
+        let sess = e.session();
+        assert!(sess.timer_countup);
+        let (restored, events) = TimerEngine::restore(Some(&sess), &s, 25_000);
+        assert!(events.is_empty());
+        assert_eq!(restored.snapshot(25_000).timer_remaining_ms, 15_000);
+        assert!(restored.timer_running);
+
+        let mut c = settings();
+        c.countdown = Countdown { enabled: true, label: "发版".into(), date: "2027-02-05".into(), yearly: false };
+        assert_eq!(active_countdowns(&c).len(), 1);
+        c.countdowns = vec![
+            Countdown { enabled: false, label: "关闭".into(), date: "2027-03-01".into(), yearly: false },
+            Countdown { enabled: true, label: "生日".into(), date: "2027-03-01".into(), yearly: true },
+        ];
+        let list = active_countdowns(&c);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].yearly);
+    }
+
 }

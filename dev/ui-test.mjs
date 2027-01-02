@@ -254,6 +254,112 @@ try {
     raw.settings.sound_file = "";
     raw.settings.world_clocks = [];
     raw.settings.countdown = { enabled: false, label: "", date: "" };
+    raw.settings.countdowns = [];
+    raw.settings.pomodoro_long_break_min = 15;
+    raw.settings.pomodoro_long_interval = 4;
+    raw.settings.pomodoro_auto_next = true;
+    raw.settings.pomodoro_warn = true;
+    raw.settings.timer_countup = false;
+    localStorage.setItem(key, JSON.stringify(raw));
+  }, MOCK_KEY);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
+
+  // 0.1.1 长休息与自动开关
+  await page.evaluate((key) => {
+    localStorage.setItem("deskclock-mock-pomo-seconds", "1");
+    const raw = JSON.parse(localStorage.getItem(key) || "{}");
+    raw.settings.pomodoro_work_min = 2;
+    raw.settings.pomodoro_break_min = 1;
+    raw.settings.pomodoro_long_break_min = 2;
+    raw.settings.pomodoro_long_interval = 2;
+    raw.settings.pomodoro_rounds = 3;
+    raw.settings.pomodoro_auto_next = true;
+    raw.settings.pomodoro_warn = false;
+    raw.settings.mode = "pomodoro";
+    localStorage.setItem(key, JSON.stringify(raw));
+  }, MOCK_KEY);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
+  await page.waitForSelector(".w-pomo:not(.hidden)");
+  await page.click('.w-pomo [data-act="pomo-toggle"]');
+  await page.waitForFunction(() => (document.querySelector(".w-pomo .w-status")?.textContent || "").includes("第 1 / 3 轮 · 休息"), null, { timeout: 5000 });
+  check((await page.locator(".w-pomo .t-remain").textContent()) === "00:01", "第 1 轮后是短休息");
+  await page.waitForFunction(() => (document.querySelector(".w-pomo .w-status")?.textContent || "").includes("长休息"), null, { timeout: 7000 });
+  check((await page.locator(".w-pomo .w-status").textContent()).includes("第 2 / 3 轮 · 长休息"), "每 2 轮后进入长休息");
+  check((await page.locator(".w-pomo .t-remain").textContent()) === "00:02", "长休息时长生效");
+  await page.click('.w-pomo [data-act="pomo-reset"]');
+
+  // 关掉自动进入下一阶段后需手动开始
+  await page.evaluate((key) => {
+    const raw = JSON.parse(localStorage.getItem(key) || "{}");
+    raw.settings.pomodoro_auto_next = false;
+    raw.settings.pomodoro_long_interval = 0;
+    raw.settings.pomodoro_rounds = 2;
+    localStorage.setItem(key, JSON.stringify(raw));
+  }, MOCK_KEY);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
+  await page.waitForSelector(".w-pomo:not(.hidden)");
+  await page.click('.w-pomo [data-act="pomo-toggle"]');
+  await page.waitForFunction(() => (document.querySelector(".w-pomo .w-status")?.textContent || "").includes("休息"), null, { timeout: 5000 });
+  await page.waitForTimeout(1600);
+  check((await page.locator(".w-pomo .w-status").textContent()).includes("第 1 / 2 轮 · 休息"), "关掉自动进入后休息不会自动结束");
+  check((await page.locator('.w-pomo [data-act="pomo-toggle"] .lbl').textContent()) === "开始", "关掉自动进入后需手动开始");
+
+  // 正计时
+  await page.evaluate((key) => {
+    const raw = JSON.parse(localStorage.getItem(key) || "{}");
+    raw.settings.timer_countup = true;
+    raw.settings.mode = "timer";
+    localStorage.setItem(key, JSON.stringify(raw));
+  }, MOCK_KEY);
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
+  await page.waitForSelector(".w-timer:not(.hidden)");
+  check((await page.locator(".w-timer .w-status").textContent()) === "正计时", "正计时初始状态");
+  check((await page.locator(".w-timer .t-remain").textContent()) === "00:00", "正计时从 00:00 开始");
+  await page.click('.w-timer [data-act="timer-toggle"]');
+  await page.waitForTimeout(1300);
+  const counted = (await page.locator(".w-timer .t-remain").textContent()) || "";
+  check(counted !== "00:00" && counted !== "05:00", `正计时向上累计（${counted}）`);
+  check((await page.locator(".w-timer .w-status").textContent()) === "计时中", "正计时运行状态");
+  await page.click('.w-timer [data-act="timer-toggle"]');
+  check((await page.locator(".w-timer .w-status").textContent()) === "已暂停", "正计时可暂停");
+  await page.click('.w-timer [data-act="timer-reset"]');
+  check((await page.locator(".w-timer .t-remain").textContent()) === "00:00", "正计时重置归零");
+
+  // 专注视图
+  await page.keyboard.press("F11");
+  await page.waitForTimeout(200);
+  check(await page.locator(".w-focus").evaluate((el) => !el.classList.contains("hidden")), "F11 进入专注视图");
+  check(((await page.locator(".w-focus-time").textContent()) || "").length >= 4, "专注视图显示大号时间");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  check(await page.locator(".w-focus").evaluate((el) => el.classList.contains("hidden")), "Esc 退出专注视图");
+
+  // 恢复默认设置，继续设置页测试
+  await page.evaluate((key) => {
+    localStorage.removeItem("deskclock-mock-pomo-seconds");
+    const raw = JSON.parse(localStorage.getItem(key) || "{}");
+    raw.settings.timer_countup = false;
+    raw.settings.daily_goal_min = 0;
+    raw.settings.breath_guide = true;
+    if (raw.stats?.days) { delete raw.stats.days["2027-01-05"]; delete raw.stats.days["2027-01-06"]; }
+    raw.settings.mode = "clock";
+    raw.settings.pomodoro_auto_next = true;
+    raw.settings.pomodoro_long_interval = 4;
+    raw.settings.pomodoro_long_break_min = 15;
+    raw.settings.pomodoro_warn = true;
+    raw.settings.pomodoro_work_min = 25;
+    raw.settings.pomodoro_break_min = 5;
+    raw.settings.pomodoro_rounds = 4;
+    raw.settings.timer_h = 0;
+    raw.settings.timer_m = 5;
+    raw.settings.timer_s = 0;
+    const d = new Date();
+    const dk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    raw.stats = { days: { [dk]: { rounds: 2, minutes: 2 } } };
     localStorage.setItem(key, JSON.stringify(raw));
   }, MOCK_KEY);
   await page.reload();
@@ -352,26 +458,32 @@ try {
   await settings.waitForTimeout(260);
   const wcSaved = (await readMock(settings)).settings.world_clocks;
   check(wcSaved.length === 1 && wcSaved[0].label === "伦敦" && wcSaved[0].tz === "Europe/London", "世界时钟名称与时区保存");
-  await settings.click("#set-countdown-enabled");
-  await settings.waitForTimeout(220);
-  await settings.locator("#set-countdown-label").fill("发版");
-  await settings.locator("#set-countdown-label").press("Tab");
+  await settings.click("#add-cd");
+  await settings.waitForTimeout(260);
+  check((await settings.locator(".cd-row").count()) === 1, "添加一条倒数日");
+  await settings.locator(".cd-label").fill("发版");
+  await settings.locator(".cd-label").press("Tab");
   await settings.waitForTimeout(260);
   const future = new Date();
   future.setDate(future.getDate() + 10);
   const futureDate = `${future.getFullYear()}-${pad2(future.getMonth() + 1)}-${pad2(future.getDate())}`;
-  await settings.locator("#set-countdown-date").fill(futureDate);
-  await settings.locator("#set-countdown-date").press("Tab");
+  await settings.locator(".cd-date").fill(futureDate);
+  await settings.locator(".cd-date").press("Tab");
   await settings.waitForTimeout(260);
-  const cdSaved = (await readMock(settings)).settings.countdown;
+  await settings.locator(".cd-yearly").check();
+  await settings.waitForTimeout(260);
+  const cdSaved = (await readMock(settings)).settings.countdowns[0] || {};
   check(cdSaved.enabled === true && cdSaved.label === "发版" && cdSaved.date === futureDate, "倒数日设置保存");
+  check(cdSaved.yearly === true, "倒数日每年重复保存");
+  await settings.locator(".cd-yearly").uncheck();
+  await settings.waitForTimeout(260);
 
   // 挂件重新加载后应用这些设置
   await page.reload();
   await page.waitForFunction(() => document.querySelector("#app")?.dataset.ready === "1");
   await page.waitForTimeout(250);
   check((await page.locator(".w-shell").getAttribute("data-style")) === "plain", "挂件应用极简样式");
-  check((await page.locator(".w-shell").evaluate((el) => el.style.getPropertyValue("--w-bg"))) === "#1f1d1b", "挂件应用深色配色");
+  check((await page.locator(".w-shell").evaluate((el) => el.style.getPropertyValue("--w-bg"))) === "#14191f", "挂件应用深色配色");
   check((await page.locator(".w-shell").evaluate((el) => el.style.getPropertyValue("--w-font"))) === "72px", "挂件应用字号");
   check(await page.locator(".w-clock .t-sec").evaluate((el) => el.classList.contains("hidden")), "关闭秒后隐藏秒");
   check(!(await page.locator(".w-clock .t-suffix").evaluate((el) => el.classList.contains("hidden"))), "12 小时制显示上午/下午");
@@ -415,6 +527,58 @@ try {
   await settings.locator("#set-rounds").press("Tab");
   await settings.waitForTimeout(280);
   check((await readMock(settings)).settings.pomodoro_rounds === 3, "修改番茄钟轮数");
+  await settings.locator("#set-long-break").fill("20");
+  await settings.locator("#set-long-break").press("Tab");
+  await settings.waitForTimeout(280);
+  check((await readMock(settings)).settings.pomodoro_long_break_min === 20, "修改长休息时长");
+  await settings.locator("#set-long-interval").fill("3");
+  await settings.locator("#set-long-interval").press("Tab");
+  await settings.waitForTimeout(280);
+  check((await readMock(settings)).settings.pomodoro_long_interval === 3, "修改长休息间隔");
+  await settings.click("#set-pomo-auto");
+  await settings.waitForTimeout(250);
+  check((await readMock(settings)).settings.pomodoro_auto_next === false, "关闭自动进入下一阶段");
+  await settings.click("#set-pomo-auto");
+  await settings.waitForTimeout(200);
+  await settings.click("#set-pomo-warn");
+  await settings.waitForTimeout(250);
+  check((await readMock(settings)).settings.pomodoro_warn === false, "关闭结束前 1 分钟提醒");
+  await settings.click("#set-pomo-warn");
+  await settings.waitForTimeout(200);
+  await settings.click("#set-countup");
+  await settings.waitForTimeout(250);
+  check((await readMock(settings)).settings.timer_countup === true, "开启正计时");
+  await settings.click("#set-countup");
+  await settings.waitForTimeout(200);
+  await settings.locator("#set-long-break").fill("15");
+  await settings.locator("#set-long-break").press("Tab");
+  await settings.waitForTimeout(260);
+  await settings.locator("#set-long-interval").fill("4");
+  await settings.locator("#set-long-interval").press("Tab");
+  await settings.waitForTimeout(260);
+  await settings.locator("#set-goal").fill("90");
+  await settings.locator("#set-goal").press("Tab");
+  await settings.waitForTimeout(280);
+  check((await readMock(settings)).settings.daily_goal_min === 90, "设置每日目标");
+  check((await settings.locator("#stat-goal").textContent() || "").includes("/ 90 分钟"), "统计面板显示目标进度");
+  await settings.click("#set-breath");
+  await settings.waitForTimeout(250);
+  check((await readMock(settings)).settings.breath_guide === false, "关闭休息呼吸引导");
+  await settings.click("#set-breath");
+  await settings.waitForTimeout(200);
+  await settings.locator("#manual-min").fill("25");
+  await settings.locator("#manual-date").fill("2027-01-06");
+  await settings.click("#add-manual");
+  await settings.waitForTimeout(300);
+  check((await readMock(settings)).stats.days["2027-01-06"]?.minutes === 25, "手动补录计入统计");
+  await settings.locator("#manual-min").fill("10");
+  await settings.locator("#manual-date").fill("2027-01-05");
+  await settings.click("#add-manual");
+  await settings.waitForTimeout(300);
+  check((await readMock(settings)).stats.days["2027-01-05"]?.minutes === 10, "补录指定日期");
+  await settings.locator("#set-goal").fill("0");
+  await settings.locator("#set-goal").press("Tab");
+  await settings.waitForTimeout(260);
   await settings.click("#set-sound");
   await settings.waitForTimeout(250);
   check((await readMock(settings)).settings.sound === false, "关闭提示音");
@@ -449,6 +613,30 @@ try {
   await settings.locator("#set-pomo-task").press("Tab");
   await settings.waitForTimeout(260);
   check((await readMock(settings)).settings.pomo_task === "背单词", "设置页保存当前任务");
+  // 专注模板：新增 → 改内容 → 套用 → 删除
+  await settings.click("#add-tpl");
+  await settings.waitForSelector(".tpl-row");
+  await settings.locator(".tpl-row [data-tpl-items]").first().fill("写周报 3, 复盘 1");
+  await settings.locator(".tpl-row [data-tpl-items]").first().press("Tab");
+  await settings.waitForTimeout(300);
+  await settings.locator(".tpl-row [data-tpl-name]").first().fill("周报日");
+  await settings.locator(".tpl-row [data-tpl-name]").first().press("Tab");
+  await settings.waitForTimeout(300);
+  const tplSaved = (await readMock(settings)).settings.pomo_templates;
+  check(
+    tplSaved.length === 1 && tplSaved[0].name === "周报日" && tplSaved[0].items.length === 2 && tplSaved[0].items[0].est === 3,
+    "模板保存任务与番茄数",
+  );
+  await settings.click("[data-tpl-apply]");
+  await settings.waitForTimeout(260);
+  const applied = (await readMock(settings)).settings;
+  check(
+    (applied.pomo_tasks || []).some((t) => t.title === "写周报" && t.est === 3) && applied.pomo_task === "写周报",
+    "套用模板写入今日任务并设为当前任务",
+  );
+  await settings.click("[data-tpl-del]");
+  await settings.waitForTimeout(260);
+  check(((await readMock(settings)).settings.pomo_templates || []).length === 0, "删除模板");
   await settings.click("#clear-stats");
   await settings.waitForSelector(".modal-box");
   const dialogLabel = await settings.locator('.modal-box[role="dialog"]').evaluate((el) => {
@@ -514,7 +702,7 @@ try {
   await settings.locator("#set-quiet-end").press("Tab");
   await settings.waitForTimeout(220);
 
-  // AI 智能增强
+  // 智能增强
   await settings.click('.nav-item[data-tab="ai"]');
   await settings.waitForSelector("#save-ai");
   const aiPanelText = (await settings.locator("#content").textContent()) || "";
@@ -524,12 +712,12 @@ try {
   await settings.click('[data-ai-mode="precise"]');
   await settings.click("#save-ai");
   await settings.waitForTimeout(280);
-  check((await readMock(settings)).settings.ai.mode === "precise", "AI 智能增强切到精准模式并保存");
+  check((await readMock(settings)).settings.ai.mode === "precise", "智能增强切到精准模式并保存");
   check(((await settings.locator("#app-toast").textContent()) || "").includes("设置已保存"), "AI 设置保存提示");
   await settings.click('[data-ai-mode="standard"]');
   await settings.click("#save-ai");
   await settings.waitForTimeout(280);
-  check((await readMock(settings)).settings.ai.mode === "standard", "AI 智能增强切回标准模式");
+  check((await readMock(settings)).settings.ai.mode === "standard", "智能增强切回标准模式");
 
   // 保存校验：明文 http 被拒绝，https / 本机 http 可用
   const aiBefore = (await readMock(settings)).settings.ai;
@@ -537,7 +725,7 @@ try {
   await settings.click("#save-ai");
   await settings.waitForTimeout(220);
   check(
-    ((await settings.locator("#app-toast").textContent()) || "").includes("为了安全，AI 智能增强接口地址请使用 https://"),
+    ((await settings.locator("#app-toast").textContent()) || "").includes("接口地址需使用 https://"),
     "AI 接口拒绝明文 http 地址",
   );
   check((await readMock(settings)).settings.ai.base_url === aiBefore.base_url, "拒绝明文 http 后设置未写入");
@@ -567,12 +755,12 @@ try {
   await settings.fill("#ai-model", "x".repeat(61));
   await settings.click("#save-ai");
   await settings.waitForTimeout(220);
-  check(((await settings.locator("#app-toast").textContent()) || "").includes("AI 模型名太长"), "AI 模型名长度校验");
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("模型名最多 60 个字符"), "AI 模型名长度校验");
   await settings.fill("#ai-model", "my-model");
   await settings.fill("#ai-key", "k".repeat(201));
   await settings.click("#save-ai");
   await settings.waitForTimeout(220);
-  check(((await settings.locator("#app-toast").textContent()) || "").includes("AI 密钥太长"), "AI 密钥长度校验");
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("密钥太长"), "AI 密钥长度校验");
   await settings.fill("#ai-key", "sk-test");
   await settings.click("#save-ai");
   await settings.waitForTimeout(280);
@@ -610,7 +798,7 @@ try {
   await settings.click("#ai-plan-btn");
   await settings.waitForTimeout(220);
   check(
-    ((await settings.locator("#app-toast").textContent()) || "").includes("AI 智能增强未开启，请先到设置里开启"),
+    ((await settings.locator("#app-toast").textContent()) || "").includes("智能增强未开启，请先到设置里开启"),
     "未开启时提示先到设置里开启",
   );
   await settings.locator("#ai-enabled").check();
@@ -624,8 +812,8 @@ try {
   await settings.waitForSelector("#ai-plan-box:not(.hidden)");
   await settings.waitForTimeout(220);
   const aiPlanText = (await settings.locator(".ai-plan").textContent()) || "";
-  check(aiPlanText.includes("timer"), `AI 智能增强生成 DSL 计划（${aiPlanText}）`);
-  check(((await settings.locator(".ai-review").textContent()) || "").includes("检查通过"), "AI 智能增强检查通过显示");
+  check(aiPlanText.includes("timer"), `智能增强生成 DSL 计划（${aiPlanText}）`);
+  check(((await settings.locator(".ai-review").textContent()) || "").includes("检查通过"), "智能增强检查通过显示");
   const aiMeta = (await settings.locator("#ai-meta").textContent()) || "";
   check(aiMeta.includes("类别：计时器 · 3 轮"), `类别与轮数显示（${aiMeta}）`);
 
@@ -662,8 +850,8 @@ try {
   await settings.click(".ai-confirm");
   await settings.waitForTimeout(360);
   const aiSaved = (await readMock(settings)).settings;
-  check(aiSaved.timer_h === 0 && aiSaved.timer_m === 25 && aiSaved.timer_s === 0, "AI 智能增强确认执行写入计时器默认时长");
-  check(((await settings.locator(".ai-result").textContent()) || "").includes("计时器已设为 25 分钟"), "AI 智能增强执行结果提示");
+  check(aiSaved.timer_h === 0 && aiSaved.timer_m === 25 && aiSaved.timer_s === 0, "智能增强确认执行写入计时器默认时长");
+  check(((await settings.locator(".ai-result").textContent()) || "").includes("计时器已设为 25 分钟"), "智能增强执行结果提示");
   check((((await settings.locator(".ai-plan").textContent()) || "").trim()) === "", "执行成功后计划区已清空");
   check(await settings.locator(".ai-confirm").isDisabled(), "执行成功后确认按钮不可用");
   const histMock = (await readMock(settings)).aiHistory || [];
@@ -794,7 +982,7 @@ try {
   await settings.waitForTimeout(120);
   check((await settings.locator(".zoom-mask").count()) === 0, "收款码放大遮罩按 Esc 关闭");
   check((await settings.locator(".log-item").count()) >= 1, "关于页更新日志");
-  check((await settings.locator(".log-item").first().textContent()).includes("0.1.0"), "更新日志含版本号");
+  check((await settings.locator(".log-item").first().textContent()).includes("0.1.1"), "更新日志含版本号");
   check((await settings.locator("[data-url]").allTextContents()).some((t) => t.includes("便签贴")), "关于页其他作品含便签贴");
 
   // 设置页（外观）截图

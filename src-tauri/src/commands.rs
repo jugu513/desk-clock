@@ -63,13 +63,30 @@ fn notify_event(app: &AppHandle, ev: &TimerEvent) {
     if settings.notify {
         let (title, body) = match ev {
             TimerEvent::TimerDone => ("计时器 · 时间到".to_string(), "设定的时间到了。".to_string()),
-            TimerEvent::WorkDone { round } => (
-                "番茄钟 · 休息一下".to_string(),
-                format!("第 {round} 轮工作结束，休息 {} 分钟。", settings.pomodoro_break_min),
-            ),
+            TimerEvent::WorkDone { round } => {
+                let long = settings.pomodoro_long_interval > 0 && *round > 0 && round % settings.pomodoro_long_interval == 0;
+                let mins = if long {
+                    settings.pomodoro_long_break_min
+                } else {
+                    settings.pomodoro_break_min
+                };
+                let title = if long { "番茄钟 · 长休息" } else { "番茄钟 · 休息一下" };
+                (
+                    title.to_string(),
+                    format!("第 {round} 轮工作结束，休息 {mins} 分钟。"),
+                )
+            }
             TimerEvent::BreakDone { round } => (
                 "番茄钟 · 继续工作".to_string(),
                 format!("休息结束，开始第 {round} 轮工作。"),
+            ),
+            TimerEvent::PomoWarn { phase } => (
+                "番茄钟 · 还有 1 分钟".to_string(),
+                if phase == "break" {
+                    "休息还有 1 分钟。".to_string()
+                } else {
+                    "工作还有 1 分钟，准备收尾。".to_string()
+                },
             ),
             TimerEvent::PomodoroDone => (
                 "番茄钟 · 完成".to_string(),
@@ -193,7 +210,11 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     if old.hotkey_toggle != saved.hotkey_toggle || old.hotkey_pomodoro != saved.hotkey_pomodoro {
         crate::register_hotkeys(&app, &saved);
     }
-    if old.mode != saved.mode || old.world_clocks != saved.world_clocks || old.countdown != saved.countdown {
+    if old.mode != saved.mode
+        || old.world_clocks != saved.world_clocks
+        || old.countdown != saved.countdown
+        || old.countdowns != saved.countdowns
+    {
         windows::apply_mode_height(&app, &saved.mode, &saved);
     }
     let _ = app.emit("settings-changed", &saved);
@@ -205,6 +226,31 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
 pub fn get_stats(state: State<'_, AppState>) -> Result<Stats, String> {
     let store = lock_store(&state)?;
     Ok(store.load_stats())
+}
+
+/// 手动补录一条专注记录（日期 + 分钟）
+#[tauri::command]
+pub fn record_manual(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    date: String,
+    minutes: u32,
+) -> Result<Stats, String> {
+    let date = date.trim().to_string();
+    let b = date.as_bytes();
+    let valid_date = b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    if !valid_date {
+        return Err("日期格式应为 YYYY-MM-DD".into());
+    }
+    let minutes = minutes.clamp(1, 600);
+    let mut store = state.store.lock().map_err(|_| "状态锁失败".to_string())?;
+    let stats = store.record_work(&date, minutes)?;
+    drop(store);
+    let _ = app.emit("stats-changed", &stats);
+    Ok(stats)
 }
 
 #[tauri::command]
@@ -844,7 +890,7 @@ pub async fn ai_plan_clock(state: State<'_, AppState>, instruction: String) -> R
         let store = lock_store(&state)?;
         let settings = store.settings.clone();
         if !settings.ai.enabled {
-            return Err("AI 智能增强未开启，请先到设置里开启".into());
+            return Err("智能增强未开启，请先到设置里开启".into());
         }
         let snap = {
             let eng = state.timer.lock().map_err(|_| "计时器被占用".to_string())?;
@@ -1269,11 +1315,16 @@ mod tests {
             timer_remaining_ms: 300_000,
             timer_running: false,
             timer_started: false,
+            timer_countup: false,
             pomo_work_ms: 1_500_000,
             pomo_break_ms: 300_000,
+            pomo_long_break_ms: 900_000,
+            pomo_long_interval: 4,
             pomo_rounds: 4,
             pomo_round: 1,
             pomo_phase: "work".into(),
+            pomo_long_break: false,
+            pomo_auto_next: true,
             pomo_remaining_ms: 1_500_000,
             pomo_running: false,
             pomo_started: false,

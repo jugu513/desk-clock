@@ -18,13 +18,13 @@ def s(*vals):
 
 
 # 阴影
-d.rounded_rectangle(s(34, 44, 478, 488), radius=104 * SS, fill=(80, 60, 30, 55))
-# 暖纸底板
-d.rounded_rectangle(s(28, 28, 484, 484), radius=100 * SS, fill=(246, 236, 214, 255))
-d.rounded_rectangle(s(28, 28, 484, 484), radius=100 * SS, outline=(214, 193, 154, 255), width=10 * SS)
+d.rounded_rectangle(s(34, 44, 478, 488), radius=104 * SS, fill=(20, 32, 48, 55))
+# 月白底板
+d.rounded_rectangle(s(28, 28, 484, 484), radius=100 * SS, fill=(238, 242, 246, 255))
+d.rounded_rectangle(s(28, 28, 484, 484), radius=100 * SS, outline=(202, 211, 222, 255), width=10 * SS)
 # 表盘
 cx, cy, r = 256, 256, 172
-d.ellipse(s(cx - r, cy - r, cx + r, cy + r), fill=(255, 252, 244, 255), outline=(185, 139, 74, 255), width=18 * SS)
+d.ellipse(s(cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, 255), outline=(47, 95, 208, 255), width=18 * SS)
 # 刻度：12、3、6、9
 for i in range(12):
     import math
@@ -34,7 +34,7 @@ for i in range(12):
     r2 = r - 14 if i % 3 == 0 else r - 24
     x1, y1 = cx + math.cos(ang) * r1, cy + math.sin(ang) * r1
     x2, y2 = cx + math.cos(ang) * r2, cy + math.sin(ang) * r2
-    d.line(s(x1, y1, x2, y2), fill=(140, 112, 70, 255), width=(9 if i % 3 == 0 else 5) * SS)
+    d.line(s(x1, y1, x2, y2), fill=(99, 112, 125, 255), width=(9 if i % 3 == 0 else 5) * SS)
 
 
 def hand(angle_deg, length, width, color, cap_round=True):
@@ -50,12 +50,12 @@ def hand(angle_deg, length, width, color, cap_round=True):
 
 
 # 时针 10 点方向、分针 2 点方向、秒针（番茄红）7 点方向
-hand(300, 92, 20, (74, 59, 42, 255))
-hand(60, 128, 14, (74, 59, 42, 255))
-hand(210, 118, 7, (217, 83, 79, 255))
+hand(300, 92, 20, (27, 35, 44, 255))
+hand(60, 128, 14, (27, 35, 44, 255))
+hand(210, 118, 7, (200, 69, 77, 255))
 # 中心轴
-d.ellipse(s(cx - 18, cy - 18, cx + 18, cy + 18), fill=(217, 83, 79, 255))
-d.ellipse(s(cx - 7, cy - 7, cx + 7, cy + 7), fill=(255, 252, 244, 255))
+d.ellipse(s(cx - 18, cy - 18, cx + 18, cy + 18), fill=(200, 69, 77, 255))
+d.ellipse(s(cx - 7, cy - 7, cx + 7, cy + 7), fill=(255, 255, 255, 255))
 
 img = img.resize((SIZE, SIZE), Image.LANCZOS)
 img.save(ICONS / "icon.png")

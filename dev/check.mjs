@@ -108,13 +108,13 @@ for (const f of ["README.md", "README.en.md", "docs/FAQ.md"]) {
   check(!/程序副本|备份程序本体|LOCALAPPDATA.*Programs|Programs\\桌面时钟|Programs\/桌面时钟|copy of the program/i.test(t), `${f} 不提程序副本`);
 }
 
-// AI 智能增强：内置星火免费模型，纯文本；文档写明用法与限制
-check(readme.includes("AI 智能增强") && readme.includes("星火"), "README 写明 AI 智能增强");
-check(readmeEn.includes("AI 智能增强"), "README.en 写明 AI 智能增强");
-check(read("docs/FAQ.md").includes("AI 智能增强"), "FAQ 有 AI 智能增强说明");
+// 智能增强：内置星火免费模型，纯文本；文档写明用法与限制
+check(readme.includes("智能增强") && readme.includes("星火"), "README 写明 智能增强");
+check(readmeEn.includes("Smart Enhancement"), "README.en 写明 智能增强");
+check(read("docs/FAQ.md").includes("智能增强"), "FAQ 有 智能增强说明");
 const aiRs = read("src-tauri/src/ai.rs");
-check(aiRs.includes("https://spark-api-open.xf-yun.com/v1"), "AI 智能增强内置接口是星火");
-check(aiRs.includes("BUILTIN_KEY_BYTES"), "AI 智能增强内置密钥存在");
+check(aiRs.includes("https://spark-api-open.xf-yun.com/v1"), "智能增强内置接口是星火");
+check(aiRs.includes("BUILTIN_KEY_BYTES"), "智能增强内置密钥存在");
 check(read("src-tauri/src/dsl.rs").includes("parse_plan"), "dsl.rs 有 parse_plan");
 
 // 本轮安全与交互修复
@@ -125,10 +125,10 @@ const settingsTs = read("src/settings.ts");
 check(aiRs.includes("is_builtin") && aiRs.includes("wrap_data"), "ai.rs 有内置接口判定与数据隔离");
 check(aiRs.includes("自定义接口地址时必须填写自己的 API 密钥"), "内置密钥只用于内置接口");
 check(aiRs.includes("自定义接口地址时请填写模型名"), "自定义接口要求填写模型名");
-check(aiRs.includes("为了安全，AI 智能增强接口地址请使用 https://"), "ai.rs 有接口地址安全提示");
+check(aiRs.includes("接口地址需使用 https://"), "ai.rs 有接口地址安全提示");
 check(storeRs.includes("valid_base_url"), "store.rs 校验 AI 接口地址协议");
-check(mockTs.includes("为了安全，AI 智能增强接口地址请使用 https://"), "mock 同步 AI 接口协议校验");
-check(settingsTs.includes("为了安全，AI 智能增强接口地址请使用 https://"), "settings 保存前校验 AI 接口协议");
+check(mockTs.includes("接口地址需使用 https://"), "mock 同步 AI 接口协议校验");
+check(settingsTs.includes("接口地址需使用 https://"), "settings 保存前校验 AI 接口协议");
 check(cmdRs.includes("wrap_data") && cmdRs.includes("以下 <data> 内是用户数据"), "commands.rs 用 wrap_data 隔离用户数据");
 check(cmdRs.includes("plan.rounds += choose_rounds"), "类别选择尝试次数计入轮数");
 check(read("src/ui.ts").includes("Escape") && settingsTs.includes("Escape"), "设置页模态支持 Esc 关闭");
@@ -151,17 +151,17 @@ check(read("src/config.ts").includes("界面统一与文案精修"), "更新日�
 // 共享样式与文案统一
 const css = read("src/styles.css");
 const faq = read("docs/FAQ.md");
-check(css.includes("--radius-sm: 6px") && css.includes("--radius: 10px") && css.includes("--radius-lg: 12px"), "共享圆角变量");
+check(css.includes("--radius-sm: 4px") && css.includes("--radius: 6px") && css.includes("--radius-lg: 8px"), "共享圆角变量");
 check(css.includes("--shadow-sm") && css.includes("--shadow-modal") && css.includes("--font-mono"), "共享阴影与字体变量");
 check(css.includes("Microsoft YaHei UI") && css.includes("PingFang SC") && css.includes("Segoe UI"), "统一字体栈");
 check(css.includes(":focus-visible") && css.includes("::-webkit-scrollbar"), "焦点样式与滚动条");
 check(settingsTs.includes("快捷指令") && !settingsTs.includes("智能指令"), "设置页使用快捷指令");
 check(settingsTs.includes("检查通过") && settingsTs.includes("需确认"), "复核状态文案统一");
 check(settingsTs.includes("类别：") && !settingsTs.includes("AI 判定"), "类别显示文案统一");
-check(aiRs.includes("AI 智能增强未开启，请先到设置里开启"), "ai.rs 未开启提示统一");
-check(cmdRs.includes("AI 智能增强未开启，请先到设置里开启"), "commands.rs 未开启提示统一");
-check(mockTs.includes("AI 智能增强未开启，请先到设置里开启"), "mock 未开启提示统一");
-check(settingsTs.includes("AI 智能增强未开启，请先到设置里开启"), "settings 未开启提示统一");
+check(aiRs.includes("智能增强未开启，请先到设置里开启"), "ai.rs 未开启提示统一");
+check(cmdRs.includes("智能增强未开启，请先到设置里开启"), "commands.rs 未开启提示统一");
+check(mockTs.includes("智能增强未开启，请先到设置里开启"), "mock 未开启提示统一");
+check(settingsTs.includes("智能增强未开启，请先到设置里开启"), "settings 未开启提示统一");
 check(readme.includes("快捷指令") && readme.includes("检查通过") && !readme.includes("智能指令"), "README 同步快捷指令与检查通过");
 check(faq.includes("快捷指令") && !faq.includes("智能指令"), "FAQ 同步快捷指令");
 

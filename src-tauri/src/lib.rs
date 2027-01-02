@@ -99,6 +99,7 @@ pub fn run() {
             commands::get_timer_state,
             commands::get_stats,
             commands::clear_stats,
+            commands::record_manual,
             commands::set_pomo_task,
             commands::read_sound_file,
             commands::set_mode,

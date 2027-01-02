@@ -18,7 +18,7 @@ pub fn mode_height(mode: &str, settings: &Settings) -> f64 {
             if !settings.world_clocks.is_empty() {
                 h += 24.0;
             }
-            if settings.countdown.enabled && !settings.countdown.date.is_empty() {
+            if settings.show_any_countdown() {
                 h += 24.0;
             }
             h

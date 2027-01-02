@@ -37,6 +37,7 @@ export const api = {
 
   getStats: () => call<T.Stats>("get_stats"),
   clearStats: () => call<T.Stats>("clear_stats"),
+  recordManual: (date: string, minutes: number) => call<T.Stats>("record_manual", { date, minutes }),
   readSoundFile: (path: string) => call<string>("read_sound_file", { path }),
 
   setWidgetWindowState: (winState: T.WindowState) => call<void>("set_widget_window_state", { winState }),

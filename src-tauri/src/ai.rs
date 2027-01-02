@@ -21,7 +21,7 @@ fn builtin_key() -> String {
 }
 
 pub const AI_BASE_URL_ERROR: &str =
-    "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+    "接口地址需使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
 
 /// 接口地址是否使用内置免费模型：留空或就是内置接口地址
 pub fn is_builtin(ai: &AiSettings) -> bool {
@@ -70,7 +70,7 @@ pub fn effective_model(ai: &AiSettings) -> Result<String, String> {
     if is_builtin(ai) {
         Ok(BUILTIN_MODEL.to_string())
     } else {
-        Err("自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型".into())
+        Err("自定义接口地址时请填写模型名（使用内置模型请留空地址）".into())
     }
 }
 
@@ -82,7 +82,7 @@ pub fn effective_key(ai: &AiSettings) -> Result<String, String> {
     if is_builtin(ai) {
         Ok(builtin_key())
     } else {
-        Err("自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型".into())
+        Err("自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）".into())
     }
 }
 
@@ -106,7 +106,7 @@ pub fn mode_label(m: &str) -> &'static str {
 /// 纯文本对话：只用 system + user 两段文字，不传图片。
 pub fn chat(ai: &AiSettings, system: &str, user: &str) -> Result<String, String> {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请先到设置里开启".into());
+        return Err("智能增强未开启，请先到设置里开启".into());
     }
     let base = effective_base(ai);
     let url = format!("{base}/chat/completions");
@@ -290,7 +290,7 @@ where
     F: Fn(&str, &str) -> Result<String, String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请先到设置里开启".into());
+        return Err("智能增强未开启，请先到设置里开启".into());
     }
     let mode = valid_mode(&ai.mode);
     let max_attempts: u32 = match mode.as_str() {
@@ -350,7 +350,7 @@ where
     V: Fn(&str) -> Result<(), String>,
 {
     if !ai.enabled {
-        return Err("AI 智能增强未开启，请先到设置里开启".into());
+        return Err("智能增强未开启，请先到设置里开启".into());
     }
     let mode = valid_mode(&ai.mode);
     let mut rounds: u32 = 0;
@@ -492,11 +492,11 @@ mod tests {
         ai.base_url = "https://example.com/v1".into();
         assert_eq!(
             effective_key(&ai).unwrap_err(),
-            "自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型"
+            "自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）"
         );
         assert_eq!(
             effective_model(&ai).unwrap_err(),
-            "自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型"
+            "自定义接口地址时请填写模型名（使用内置模型请留空地址）"
         );
         ai.model = "my-model".into();
         assert!(effective_key(&ai).is_err());
@@ -668,9 +668,9 @@ mod tests {
         let mut ai = AiSettings::default();
         ai.enabled = false;
         let err = plan_with(&ai, "s", "u", |_s, _u| panic!("未开启时不应调用")).unwrap_err();
-        assert_eq!(err, "AI 智能增强未开启，请先到设置里开启");
+        assert_eq!(err, "智能增强未开启，请先到设置里开启");
         let err = chat(&ai, "s", "u").unwrap_err();
-        assert!(err.contains("AI 智能增强未开启"));
+        assert!(err.contains("智能增强未开启"));
     }
 
     const CHOICE_OPTS: [(&str, &str); 5] = [

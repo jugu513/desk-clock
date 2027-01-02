@@ -62,6 +62,14 @@ function defaultSettings(): T.Settings {
     pomodoro_break_min: 5,
     pomodoro_rounds: 4,
     pomo_task: "",
+    pomodoro_long_break_min: 15,
+    pomodoro_long_interval: 4,
+    pomodoro_auto_next: true,
+    pomodoro_warn: true,
+    breath_guide: true,
+    daily_goal_min: 0,
+    timer_countup: false,
+    countdowns: [],
     sound: true,
     sound_file: "",
     volume: 70,
@@ -69,13 +77,19 @@ function defaultSettings(): T.Settings {
     quiet_end: "08:00",
     notify: true,
     world_clocks: [],
-    countdown: { enabled: false, label: "", date: "" },
+    countdown: { enabled: false, label: "", date: "", yearly: false },
     data_dir: "",
     backup_keep: 10,
     last_backup: null,
     widget_window: null,
     mode: "clock",
     ai: { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" },
+    bg_noise: "none",
+    bg_noise_volume: 50,
+    hourly_chime: false,
+    auto_quiet: false,
+    pomo_tasks: [],
+    pomo_templates: [],
   };
 }
 
@@ -83,11 +97,11 @@ function normalizeAiMode(m: any): T.AiSettings["mode"] {
   return m === "fast" || m === "precise" ? m : "standard";
 }
 
-const AI_BASE_URL_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
-const AI_DISABLED_ERROR = "AI 智能增强未开启，请先到设置里开启";
+const AI_BASE_URL_ERROR = "接口地址需使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
+const AI_DISABLED_ERROR = "智能增强未开启，请先到设置里开启";
 const AI_BUILTIN_BASE = "https://spark-api-open.xf-yun.com/v1";
-const AI_MODEL_MISSING_ERROR = "自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型";
-const AI_KEY_MISSING_ERROR = "自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型";
+const AI_MODEL_MISSING_ERROR = "自定义接口地址时请填写模型名（使用内置模型请留空地址）";
+const AI_KEY_MISSING_ERROR = "自定义接口地址时必须填写自己的 API 密钥（使用内置模型请留空地址）";
 const HOTKEY_EMPTY_ERROR = "热键不能为空";
 
 function aiCharLen(s: string): number {
@@ -97,6 +111,30 @@ function aiCharLen(s: string): number {
 function truncateChars(s: string, max: number): string {
   const chars = Array.from(s);
   return chars.length > max ? chars.slice(0, max).join("") : s;
+}
+
+function normalizeCountdowns(raw: any, legacy?: T.Countdown): T.Countdown[] {
+  let list: T.Countdown[] = Array.isArray(raw)
+    ? raw
+        .filter((c) => c && typeof c === "object")
+        .map((c) => ({
+          enabled: !!c.enabled,
+          label: truncateChars(String(c.label || "").trim(), 24),
+          date: String(c.date || "").trim(),
+          yearly: !!c.yearly,
+        }))
+    : [];
+  if (!list.length && legacy && legacy.enabled && String(legacy.date || "").trim()) {
+    list = [
+      {
+        enabled: true,
+        label: truncateChars(String(legacy.label || "").trim(), 24),
+        date: String(legacy.date).trim(),
+        yearly: !!legacy.yearly,
+      },
+    ];
+  }
+  return list.slice(0, 8);
 }
 
 function isBuiltinAi(ai: T.AiSettings): boolean {
@@ -133,6 +171,7 @@ function load(): MockStore {
       const parsed = JSON.parse(raw) as Partial<MockStore>;
       const merged = { ...defaultSettings(), ...(parsed.settings || {}) };
       merged.ai = normalizeAi(parsed.settings?.ai);
+      merged.countdowns = normalizeCountdowns(merged.countdowns, merged.countdown);
       return {
         settings: merged,
         visible: parsed.visible !== false,
@@ -159,9 +198,15 @@ interface MockEngine {
   timer_remaining_ms: number;
   timer_running: boolean;
   timer_started: boolean;
+  timer_countup: boolean;
   timer_end_ms: number | null;
   pomo_work_ms: number;
   pomo_break_ms: number;
+  pomo_long_break_ms: number;
+  pomo_long_interval: number;
+  pomo_auto_next: boolean;
+  pomo_warn: boolean;
+  pomo_warned: boolean;
   pomo_rounds: number;
   pomo_round: number;
   pomo_phase: "work" | "break";
@@ -193,16 +238,24 @@ function createEngine(s: T.Settings): MockEngine {
   const unit = pomoUnit();
   const work = Math.min(180, Math.max(1, s.pomodoro_work_min)) * unit;
   const brk = Math.min(60, Math.max(1, s.pomodoro_break_min)) * unit;
+  const longBrk = Math.min(120, Math.max(1, s.pomodoro_long_break_min ?? 15)) * unit;
   const total = Math.max(1000, timerMs(s.timer_h, s.timer_m, s.timer_s));
+  const countup = !!s.timer_countup;
   return {
     mode: s.mode === "timer" || s.mode === "pomodoro" ? s.mode : "clock",
     timer_total_ms: total,
-    timer_remaining_ms: total,
+    timer_remaining_ms: countup ? 0 : total,
     timer_running: false,
     timer_started: false,
+    timer_countup: countup,
     timer_end_ms: null,
     pomo_work_ms: work,
     pomo_break_ms: brk,
+    pomo_long_break_ms: longBrk,
+    pomo_long_interval: Math.min(12, Math.max(0, s.pomodoro_long_interval ?? 4)),
+    pomo_auto_next: s.pomodoro_auto_next !== false,
+    pomo_warn: s.pomodoro_warn !== false,
+    pomo_warned: false,
     pomo_rounds: Math.min(12, Math.max(1, s.pomodoro_rounds)),
     pomo_round: 1,
     pomo_phase: "work",
@@ -222,11 +275,26 @@ function eng(): MockEngine {
 }
 
 function currentTimerRemaining(e: MockEngine, now: number): number {
-  return e.timer_running && e.timer_end_ms != null ? Math.max(0, e.timer_end_ms - now) : e.timer_remaining_ms;
+  if (!e.timer_running || e.timer_end_ms == null) return e.timer_remaining_ms;
+  return e.timer_countup ? Math.max(0, now - e.timer_end_ms) : Math.max(0, e.timer_end_ms - now);
 }
 
 function currentPomoRemaining(e: MockEngine, now: number): number {
   return e.pomo_running && e.pomo_end_ms != null ? Math.max(0, e.pomo_end_ms - now) : e.pomo_remaining_ms;
+}
+
+function pomoBreakFor(e: MockEngine, round: number): number {
+  return e.pomo_long_interval > 0 && round > 0 && round % e.pomo_long_interval === 0
+    ? Math.max(e.pomo_long_break_ms, e.pomo_break_ms)
+    : e.pomo_break_ms;
+}
+
+function pomoPhaseMs(e: MockEngine): number {
+  return e.pomo_phase === "break" ? pomoBreakFor(e, e.pomo_round) : e.pomo_work_ms;
+}
+
+function pomoIsLong(e: MockEngine): boolean {
+  return e.pomo_long_interval > 0 && e.pomo_round > 0 && e.pomo_round % e.pomo_long_interval === 0;
 }
 
 function snapshot(): T.TimerSnapshot {
@@ -238,11 +306,16 @@ function snapshot(): T.TimerSnapshot {
     timer_remaining_ms: ceilSec(currentTimerRemaining(e, now)),
     timer_running: e.timer_running,
     timer_started: e.timer_started,
+    timer_countup: e.timer_countup,
     pomo_work_ms: e.pomo_work_ms,
     pomo_break_ms: e.pomo_break_ms,
+    pomo_long_break_ms: e.pomo_long_break_ms,
+    pomo_long_interval: e.pomo_long_interval,
     pomo_rounds: e.pomo_rounds,
     pomo_round: e.pomo_round,
     pomo_phase: e.pomo_phase,
+    pomo_long_break: e.pomo_phase === "break" && pomoIsLong(e),
+    pomo_auto_next: e.pomo_auto_next,
     pomo_remaining_ms: ceilSec(currentPomoRemaining(e, now)),
     pomo_running: e.pomo_running,
     pomo_started: e.pomo_started,
@@ -255,16 +328,30 @@ function applySettings(s: T.Settings): void {
   const unit = pomoUnit();
   const work = Math.min(180, Math.max(1, s.pomodoro_work_min)) * unit;
   const brk = Math.min(60, Math.max(1, s.pomodoro_break_min)) * unit;
+  const longBrk = Math.min(120, Math.max(1, s.pomodoro_long_break_min ?? 15)) * unit;
+  const longIv = Math.min(12, Math.max(0, s.pomodoro_long_interval ?? 4));
   const rounds = Math.min(12, Math.max(1, s.pomodoro_rounds));
   const total = Math.max(1000, timerMs(s.timer_h, s.timer_m, s.timer_s));
-  if (!e.timer_running && e.timer_remaining_ms === e.timer_total_ms) e.timer_remaining_ms = total;
+  const countup = !!s.timer_countup;
+  const wasCountup = e.timer_countup;
+  if (!e.timer_running && e.timer_remaining_ms === e.timer_total_ms) e.timer_remaining_ms = countup ? 0 : total;
   e.timer_total_ms = total;
-  const phaseDur = e.pomo_phase === "break" ? e.pomo_break_ms : e.pomo_work_ms;
-  if (!e.pomo_running && e.pomo_remaining_ms === phaseDur) {
-    e.pomo_remaining_ms = e.pomo_phase === "break" ? brk : work;
+  e.timer_countup = countup;
+  if (wasCountup !== countup && !e.timer_running) {
+    e.timer_started = false;
+    e.timer_end_ms = null;
+    e.timer_remaining_ms = countup ? 0 : total;
+  }
+  const phaseMs = pomoPhaseMs({ ...e, pomo_long_interval: e.pomo_long_interval, pomo_long_break_ms: e.pomo_long_break_ms });
+  if (!e.pomo_running && e.pomo_remaining_ms === phaseMs) {
+    e.pomo_remaining_ms = e.pomo_phase === "break" ? pomoBreakFor({ ...e, pomo_long_interval: longIv, pomo_long_break_ms: longBrk }, e.pomo_round) : work;
   }
   e.pomo_work_ms = work;
   e.pomo_break_ms = brk;
+  e.pomo_long_break_ms = longBrk;
+  e.pomo_long_interval = longIv;
+  e.pomo_auto_next = s.pomodoro_auto_next !== false;
+  e.pomo_warn = s.pomodoro_warn !== false;
   e.pomo_rounds = rounds;
   if (e.pomo_round > rounds) {
     e.pomo_round = 1;
@@ -308,7 +395,7 @@ function mockTick(): void {
   if (!engine) return;
   const e = engine;
   const now = Date.now();
-  if (e.timer_running && currentTimerRemaining(e, now) === 0) {
+  if (!e.timer_countup && e.timer_running && currentTimerRemaining(e, now) === 0) {
     e.timer_running = false;
     e.timer_started = false;
     e.timer_end_ms = null;
@@ -319,9 +406,16 @@ function mockTick(): void {
   if (e.pomo_running && currentPomoRemaining(e, now) === 0) {
     if (e.pomo_phase === "work") {
       e.pomo_phase = "break";
-      e.pomo_remaining_ms = e.pomo_break_ms;
-      e.pomo_end_ms = now + e.pomo_break_ms;
-      e.pomo_started = true;
+      e.pomo_remaining_ms = pomoBreakFor(e, e.pomo_round);
+      e.pomo_warned = false;
+      if (e.pomo_auto_next) {
+        e.pomo_end_ms = now + e.pomo_remaining_ms;
+        e.pomo_started = true;
+      } else {
+        e.pomo_running = false;
+        e.pomo_end_ms = null;
+        e.pomo_started = false;
+      }
       pushState();
       recordWork(Math.round(e.pomo_work_ms / 60000));
       fireEvent("work_done");
@@ -339,10 +433,23 @@ function mockTick(): void {
       e.pomo_round += 1;
       e.pomo_phase = "work";
       e.pomo_remaining_ms = e.pomo_work_ms;
-      e.pomo_end_ms = now + e.pomo_work_ms;
-      e.pomo_started = true;
+      e.pomo_warned = false;
+      if (e.pomo_auto_next) {
+        e.pomo_end_ms = now + e.pomo_work_ms;
+        e.pomo_started = true;
+      } else {
+        e.pomo_running = false;
+        e.pomo_end_ms = null;
+        e.pomo_started = false;
+      }
       pushState();
       fireEvent("break_done");
+    }
+  } else if (e.pomo_running && e.pomo_warn && !e.pomo_warned) {
+    const rem = currentPomoRemaining(e, now);
+    if (pomoPhaseMs(e) > 60000 && rem > 0 && rem <= 60000) {
+      e.pomo_warned = true;
+      fireEvent("pomo_warn");
     }
   }
   pushState();
@@ -368,7 +475,7 @@ function mockOpen(url: string, name: string, features: string): void {
   window.open(url, name, features);
 }
 
-// ---------- 模拟 AI 智能增强 ----------
+// ---------- 模拟 智能增强 ----------
 const AI_CITY_TZ: Record<string, string> = {
   东京: "Asia/Tokyo",
   纽约: "America/New_York",
@@ -528,7 +635,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         timer: snapshot(),
         stats: s.stats,
         paths: mockPaths(),
-        version: "0.1.0",
+        version: "0.1.1",
       } satisfies T.Bootstrap;
     case "get_settings":
       return s.settings;
@@ -540,21 +647,35 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       next.volume = Math.min(100, Math.max(0, Number.isFinite(Number(next.volume)) ? Number(next.volume) : 70));
       next.sound_file = String(next.sound_file || "").trim();
       next.pomo_task = truncateChars(String(next.pomo_task || "").trim(), 40);
+      next.daily_goal_min = Math.min(1440, Math.max(0, Math.round(Number(next.daily_goal_min) || 0)));
+      next.breath_guide = next.breath_guide !== false;
       next.world_clocks = (next.world_clocks || [])
         .filter((w) => w && String(w.tz || "").trim())
         .slice(0, 8)
         .map((w) => ({ label: truncateChars(String(w.label || "").trim(), 24), tz: String(w.tz).trim() }));
-      next.countdown = {
-        enabled: !!next.countdown?.enabled,
-        label: truncateChars(String(next.countdown?.label || "").trim(), 24),
-        date: String(next.countdown?.date || "").trim(),
-      };
+      next.pomo_templates = (Array.isArray(next.pomo_templates) ? next.pomo_templates : [])
+        .map((t) => ({
+          name: truncateChars(String(t?.name || "").trim(), 20),
+          items: (Array.isArray(t?.items) ? t.items : [])
+            .map((i: any) => ({
+              title: truncateChars(String(i?.title || "").trim(), 40),
+              est: Math.min(20, Math.max(1, Math.round(Number(i?.est) || 1))),
+            }))
+            .filter((i) => i.title)
+            .slice(0, 12),
+        }))
+        .filter((t) => t.name && t.items.length)
+        .slice(0, 8);
+      next.countdowns = normalizeCountdowns(next.countdowns, next.countdown);
+      next.countdown = next.countdowns[0]
+        ? { ...next.countdowns[0] }
+        : { enabled: false, label: "", date: "", yearly: false };
       next.backup_keep = Math.min(100, Math.max(1, Number(next.backup_keep) || 10));
       next.ai = normalizeAi(args.settings?.ai ?? old.ai);
       if (!validAiBaseUrl(next.ai.base_url)) throw new Error(AI_BASE_URL_ERROR);
-      if (aiCharLen(next.ai.base_url) > 300) throw new Error("AI 接口地址太长");
-      if (aiCharLen(next.ai.model) > 60) throw new Error("AI 模型名太长，最多 60 个字符");
-      if (aiCharLen(next.ai.api_key) > 200) throw new Error("AI 密钥太长");
+      if (aiCharLen(next.ai.base_url) > 300) throw new Error("接口地址太长");
+      if (aiCharLen(next.ai.model) > 60) throw new Error("模型名最多 60 个字符");
+      if (aiCharLen(next.ai.api_key) > 200) throw new Error("密钥太长");
       if (!isBuiltinAi(next.ai)) {
         if (!next.ai.api_key) throw new Error(AI_KEY_MISSING_ERROR);
         if (!next.ai.model) throw new Error(AI_MODEL_MISSING_ERROR);
@@ -577,6 +698,18 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "get_stats":
       return s.stats;
+    case "record_manual": {
+      const date = String(args.date || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("日期格式应为 YYYY-MM-DD");
+      const minutes = Math.min(600, Math.max(1, Math.round(Number(args.minutes) || 1)));
+      const day = s.stats.days[date] || { rounds: 0, minutes: 0 };
+      day.rounds += 1;
+      day.minutes += minutes;
+      s.stats.days[date] = day;
+      save(s);
+      emit("stats-changed", s.stats);
+      return s.stats;
+    }
     case "clear_stats":
       s.stats = { days: {} };
       save(s);
@@ -617,11 +750,17 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     }
     case "timer_start":
       if (!e.timer_running) {
-        if (e.timer_remaining_ms === 0) e.timer_remaining_ms = e.timer_total_ms;
-        if (e.timer_remaining_ms > 0) {
+        if (e.timer_countup) {
           e.timer_running = true;
           e.timer_started = true;
-          e.timer_end_ms = Date.now() + e.timer_remaining_ms;
+          e.timer_end_ms = Date.now() - e.timer_remaining_ms;
+        } else {
+          if (e.timer_remaining_ms === 0) e.timer_remaining_ms = e.timer_total_ms;
+          if (e.timer_remaining_ms > 0) {
+            e.timer_running = true;
+            e.timer_started = true;
+            e.timer_end_ms = Date.now() + e.timer_remaining_ms;
+          }
         }
       }
       pushState();
@@ -639,6 +778,10 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         e.timer_remaining_ms = currentTimerRemaining(e, Date.now());
         e.timer_running = false;
         e.timer_end_ms = null;
+      } else if (e.timer_countup) {
+        e.timer_running = true;
+        e.timer_started = true;
+        e.timer_end_ms = Date.now() - e.timer_remaining_ms;
       } else {
         if (e.timer_remaining_ms === 0) e.timer_remaining_ms = e.timer_total_ms;
         e.timer_running = true;
@@ -651,12 +794,12 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       e.timer_running = false;
       e.timer_started = false;
       e.timer_end_ms = null;
-      e.timer_remaining_ms = e.timer_total_ms;
+      e.timer_remaining_ms = e.timer_countup ? 0 : e.timer_total_ms;
       pushState();
       return snapshot();
     case "pomodoro_start":
       if (!e.pomo_running) {
-        if (e.pomo_remaining_ms === 0) e.pomo_remaining_ms = e.pomo_phase === "break" ? e.pomo_break_ms : e.pomo_work_ms;
+        if (e.pomo_remaining_ms === 0) { e.pomo_remaining_ms = pomoPhaseMs(e); e.pomo_warned = false; }
         e.pomo_running = true;
         e.pomo_started = true;
         e.pomo_done = false;
@@ -678,7 +821,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         e.pomo_running = false;
         e.pomo_end_ms = null;
       } else {
-        if (e.pomo_remaining_ms === 0) e.pomo_remaining_ms = e.pomo_phase === "break" ? e.pomo_break_ms : e.pomo_work_ms;
+        if (e.pomo_remaining_ms === 0) { e.pomo_remaining_ms = pomoPhaseMs(e); e.pomo_warned = false; }
         e.pomo_running = true;
         e.pomo_started = true;
         e.pomo_done = false;
@@ -694,13 +837,14 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       e.pomo_phase = "work";
       e.pomo_remaining_ms = e.pomo_work_ms;
       e.pomo_done = false;
+      e.pomo_warned = false;
       pushState();
       return snapshot();
     case "pomodoro_skip": {
       const now = Date.now();
       if (e.pomo_phase === "work") {
         e.pomo_phase = "break";
-        e.pomo_remaining_ms = e.pomo_break_ms;
+        e.pomo_remaining_ms = pomoBreakFor(e, e.pomo_round);
       } else if (e.pomo_round >= e.pomo_rounds) {
         e.pomo_running = false;
         e.pomo_end_ms = null;
@@ -718,6 +862,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       }
       e.pomo_done = false;
       e.pomo_started = false;
+      e.pomo_warned = false;
       if (e.pomo_running) {
         e.pomo_started = true;
         e.pomo_end_ms = now + e.pomo_remaining_ms;
@@ -808,8 +953,14 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
         pomodoro_break_min: s.settings.pomodoro_break_min,
         pomodoro_rounds: s.settings.pomodoro_rounds,
         pomo_task: s.settings.pomo_task,
+        pomodoro_long_break_min: s.settings.pomodoro_long_break_min,
+        pomodoro_long_interval: s.settings.pomodoro_long_interval,
+        pomodoro_auto_next: s.settings.pomodoro_auto_next,
+        pomodoro_warn: s.settings.pomodoro_warn,
+        timer_countup: s.settings.timer_countup,
         world_clocks: JSON.parse(JSON.stringify(s.settings.world_clocks || [])),
         countdown: { ...s.settings.countdown },
+        countdowns: JSON.parse(JSON.stringify(s.settings.countdowns || [])),
         timer: {
           mode: e.mode,
           timer_running: e.timer_running,
@@ -856,11 +1007,17 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
           }
           case "timer_start": {
             if (!e.timer_running) {
-              if (e.timer_remaining_ms === 0) e.timer_remaining_ms = e.timer_total_ms;
-              if (e.timer_remaining_ms > 0) {
+              if (e.timer_countup) {
                 e.timer_running = true;
                 e.timer_started = true;
-                e.timer_end_ms = Date.now() + e.timer_remaining_ms;
+                e.timer_end_ms = Date.now() - e.timer_remaining_ms;
+              } else {
+                if (e.timer_remaining_ms === 0) e.timer_remaining_ms = e.timer_total_ms;
+                if (e.timer_remaining_ms > 0) {
+                  e.timer_running = true;
+                  e.timer_started = true;
+                  e.timer_end_ms = Date.now() + e.timer_remaining_ms;
+                }
               }
             }
             messages.push("计时器已开始");
@@ -879,13 +1036,15 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
             e.timer_running = false;
             e.timer_started = false;
             e.timer_end_ms = null;
-            e.timer_remaining_ms = e.timer_total_ms;
+            e.timer_remaining_ms = e.timer_countup ? 0 : e.timer_total_ms;
             messages.push("计时器已重置");
             break;
           }
           case "pomodoro": {
             if (kv.work !== undefined) s.settings.pomodoro_work_min = Math.min(180, Math.max(1, Number(kv.work) || 25));
             if (kv.break !== undefined) s.settings.pomodoro_break_min = Math.min(60, Math.max(1, Number(kv.break) || 5));
+            if (kv.long !== undefined) s.settings.pomodoro_long_break_min = Math.min(120, Math.max(1, Number(kv.long) || 15));
+            if (kv.every !== undefined) s.settings.pomodoro_long_interval = Math.min(12, Math.max(0, Number(kv.every) || 4));
             if (kv.rounds !== undefined) s.settings.pomodoro_rounds = Math.min(12, Math.max(1, Number(kv.rounds) || 4));
             if (kv.task !== undefined) s.settings.pomo_task = truncateChars(kv.task.trim(), 40);
             applySettings(s.settings);
@@ -895,7 +1054,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
           }
           case "pomodoro_start": {
             if (!e.pomo_running) {
-              if (e.pomo_remaining_ms === 0) e.pomo_remaining_ms = e.pomo_phase === "break" ? e.pomo_break_ms : e.pomo_work_ms;
+              if (e.pomo_remaining_ms === 0) { e.pomo_remaining_ms = pomoPhaseMs(e); e.pomo_warned = false; }
               e.pomo_running = true;
               e.pomo_started = true;
               e.pomo_done = false;
@@ -928,7 +1087,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
             const now = Date.now();
             if (e.pomo_phase === "work") {
               e.pomo_phase = "break";
-              e.pomo_remaining_ms = e.pomo_break_ms;
+              e.pomo_remaining_ms = pomoBreakFor(e, e.pomo_round);
             } else if (e.pomo_round >= e.pomo_rounds) {
               e.pomo_running = false;
               e.pomo_end_ms = null;

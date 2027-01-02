@@ -18,7 +18,7 @@ Portable Windows exe, no installer, works offline. All data stays on your machin
 
 | Version | File | How |
 | --- | --- | --- |
-| Latest | [DeskClock_0.1.0_win64_portable.zip](https://github.com/jugu513/desk-clock/releases/latest/download/DeskClock_0.1.0_win64_portable.zip) | Unzip, double-click `DeskClock.exe` |
+| Latest | [DeskClock_0.1.1_win64_portable.zip](https://github.com/jugu513/desk-clock/releases/latest/download/DeskClock_0.1.1_win64_portable.zip) | Unzip, double-click `DeskClock.exe` |
 
 Also available on [Releases](https://github.com/jugu513/desk-clock/releases).
 
@@ -39,7 +39,7 @@ Also available on [Releases](https://github.com/jugu513/desk-clock/releases).
 | Pomodoro stats | Completed rounds and focus minutes per day in `stats.json`; today's numbers and a 7-day bar chart in Settings → Timer; can be cleared |
 | Sound and quiet hours | Volume 0-100, optional custom audio file (mp3 / wav / ogg / m4a / aac / flac, max 5 MB); quiet hours only show notifications, no sound, midnight-crossing ranges supported |
 | World clocks and countdown | Show other time zones (IANA names) and days until a date in clock mode (0 = today, past dates show days elapsed) |
-| AI 智能增强 | Use natural language in Settings → AI 智能增强 to set the timer, pomodoro, world clocks, countdown or switch modes; choose a category first (invalid output is retried, attempts count toward rounds), then generate and check a DSL plan (shown as 检查通过 / 需确认) before you confirm and run. Three modes: fast / standard / precise; built-in free Spark lite model by default, or your own OpenAI-compatible endpoint; custom endpoints must use https:// (local debugging may use http://localhost or http://127.0.0.1) and require your own API key and model, the built-in key is only sent to the built-in endpoint; user data is wrapped in `<data>` to prevent prompt injection; plain text only, no images |
+| Smart Enhancement | Use natural language in Settings → Smart Enhancement to set the timer, pomodoro, world clocks, countdown or switch modes; choose a category first (invalid output is retried, attempts count toward rounds), then generate and check a DSL plan (shown as 检查通过 / 需确认) before you confirm and run. Three modes: fast / standard / precise; built-in free Spark lite model by default, or your own OpenAI-compatible endpoint; custom endpoints must use https:// (local debugging may use http://localhost or http://127.0.0.1) and require your own API key and model, the built-in key is only sent to the built-in endpoint; user data is wrapped in `<data>` to prevent prompt injection; plain text only, no images |
 | Action history and undo | Every confirmed run is recorded in `ai-history.json`; Settings shows the latest 10 entries with time, mode, instruction summary, message summary and status. Undo restores previous settings and timer defaults, resets timer progress, and restarts runs that were active; repeated undo reports that the entry was already undone, and non-undoable entries show their note when present |
 | Tray and hotkeys | Tray menu: show / hide, switch mode, start / pause, settings, quit; default hotkeys `Ctrl+Alt+T` and `Ctrl+Alt+P`, configurable |
 | Data and backup | Start with Windows, daily backup (keep 10), zip export / import, movable data folder, disk usage, clear WebView cache |
@@ -67,7 +67,7 @@ Also available on [Releases](https://github.com/jugu513/desk-clock/releases).
 6. Default hotkeys: `Ctrl+Alt+T` show / hide widget, `Ctrl+Alt+P` start / pause pomodoro. Change them in Settings → General.
 7. Settings → Appearance: style, color, opacity, font size, 24 / 12-hour format, seconds / date / weekday / lunar toggles, world clocks (label + IANA time zone, up to 8) and countdown (label + date). Settings → Timer: pomodoro durations, rounds, current task, notifications, sound, volume, custom sound file, quiet hours, and pomodoro stats.
 8. Unfinished timer / pomodoro runs are saved to `session.json` on exit and resumed on the next start. If a run ended while the app was closed, it is finished and one notification is shown on startup.
-9. Settings → AI 智能增强: toggle 启用, pick fast / standard / precise and save; type an instruction in 快捷指令, click generate plan to see the chosen category, DSL plan, check result and rounds (including category choice attempts), then confirm to run. Editing the instruction after a plan is generated invalidates the old plan, so generate again before confirming. Confirmed runs appear under action history and can be undone; repeated undo reports that the entry was already undone. Modal dialogs in Settings close with Esc and keep Tab focus inside the dialog. Custom endpoints must use https:// (local debugging may use http://localhost or http://127.0.0.1) and require your own API key and model; the built-in key is only used for the built-in endpoint. User data such as world clock names, countdown labels and the pomodoro task is wrapped in `<data>` as content, not instructions.
+9. Settings → Smart Enhancement: toggle 启用, pick fast / standard / precise and save; type an instruction in 快捷指令, click generate plan to see the chosen category, DSL plan, check result and rounds (including category choice attempts), then confirm to run. Editing the instruction after a plan is generated invalidates the old plan, so generate again before confirming. Confirmed runs appear under action history and can be undone; repeated undo reports that the entry was already undone. Modal dialogs in Settings close with Esc and keep Tab focus inside the dialog. Custom endpoints must use https:// (local debugging may use http://localhost or http://127.0.0.1) and require your own API key and model; the built-in key is only used for the built-in endpoint. User data such as world clock names, countdown labels and the pomodoro task is wrapped in `<data>` as content, not instructions.
 
 ## Data
 
@@ -75,7 +75,7 @@ Default: `C:\Users\<user>\AppData\Roaming\桌面时钟\`:
 
 ```text
 桌面时钟\
-  settings.json     all settings and widget position (including AI 智能增强 config)
+  settings.json     all settings and widget position (including Smart Enhancement config)
   session.json      unfinished timer / pomodoro progress
   stats.json        pomodoro rounds and focus minutes per day
   ai-history.json   AI action history and undo snapshots (max 100 entries)
@@ -83,7 +83,7 @@ Default: `C:\Users\<user>\AppData\Roaming\桌面时钟\`:
   logs\             startup log
 ```
 
-Nothing leaves your machine except the update check on the About page (GitHub Releases API) and AI 智能增强 requests, which send your instruction and a short state summary to the AI endpoint (built-in Spark by default, or your own). The AI key is stored only in local `settings.json` and is excluded from backups and exports; `ai-history.json` undo snapshots contain only settings and timer state, never the key. AI 智能增强 is plain text only and does not read images. An empty endpoint or the built-in endpoint uses the built-in free model; custom endpoints must use https:// (local debugging may use http://localhost or http://127.0.0.1) and require your own API key and model, and the built-in key is never sent to a custom endpoint. User data in prompts is wrapped in `<data>` and treated as content only, not instructions. Backups and exports include `ai-history.json`; importing does not overwrite existing history. Change the data folder in Settings → Data. Export / import zip, manual backup, cache cleanup and usage stats are on the same page. A custom sound keeps only the file path, not a copy; if the file is moved or deleted, the default sound is used.
+Nothing leaves your machine except the update check on the About page (GitHub Releases API) and Smart Enhancement requests, which send your instruction and a short state summary to the AI endpoint (built-in Spark by default, or your own). The AI key is stored only in local `settings.json` and is excluded from backups and exports; `ai-history.json` undo snapshots contain only settings and timer state, never the key. Smart Enhancement is plain text only and does not read images. An empty endpoint or the built-in endpoint uses the built-in free model; custom endpoints must use https:// (local debugging may use http://localhost or http://127.0.0.1) and require your own API key and model, and the built-in key is never sent to a custom endpoint. User data in prompts is wrapped in `<data>` and treated as content only, not instructions. Backups and exports include `ai-history.json`; importing does not overwrite existing history. Change the data folder in Settings → Data. Export / import zip, manual backup, cache cleanup and usage stats are on the same page. A custom sound keeps only the file path, not a copy; if the file is moved or deleted, the default sound is used.
 
 ## Tip jar
 

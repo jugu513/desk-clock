@@ -67,7 +67,7 @@ fn default_scale() -> f64 {
     1.0
 }
 
-/// AI 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
+/// 智能增强设置：默认用内置免费模型（讯飞星火 lite），接口地址 / 模型 / 密钥留空就用内置。
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiSettings {
     #[serde(default = "default_true")]
@@ -94,7 +94,7 @@ impl Default for AiSettings {
     }
 }
 
-/// AI 智能增强生成的计划：模式、DSL、复核说明、是否授权、实际调用轮数、判定类别
+/// 智能增强生成的计划：模式、DSL、复核说明、是否授权、实际调用轮数、判定类别
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiPlan {
     #[serde(default)]
@@ -111,7 +111,7 @@ pub struct AiPlan {
     pub choice: String,
 }
 
-/// AI 智能增强确认执行后的结果消息与操作记录 id
+/// 智能增强确认执行后的结果消息与操作记录 id
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AiApplyResult {
     #[serde(default)]
@@ -120,7 +120,7 @@ pub struct AiApplyResult {
     pub history_id: String,
 }
 
-/// AI 智能增强操作留痕：每次确认执行写一条，支持按 undo_data 撤回
+/// 智能增强操作留痕：每次确认执行写一条，支持按 undo_data 撤回
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct AiHistoryEntry {
     #[serde(default)]
@@ -161,6 +161,18 @@ fn default_quiet_start() -> String {
 fn default_quiet_end() -> String {
     "08:00".into()
 }
+fn default_bg_noise() -> String {
+    "none".into()
+}
+fn default_bg_noise_volume() -> u32 {
+    50
+}
+fn default_long_break_min() -> u32 {
+    15
+}
+fn default_long_interval() -> u32 {
+    4
+}
 
 /// 世界时钟一项：显示名 + IANA 时区（如 Asia/Tokyo）
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
@@ -169,6 +181,39 @@ pub struct WorldClock {
     pub label: String,
     #[serde(default)]
     pub tz: String,
+}
+
+/// 今日任务：预计番茄数与已完成数
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct PomoTask {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub est: u32,
+    #[serde(default)]
+    pub done: u32,
+    #[serde(default)]
+    pub completed: bool,
+}
+
+/// 专注模板里的一条任务
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct PomoTemplateItem {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub est: u32,
+}
+
+/// 专注模板：一组任务与预计番茄数，可一键套用到今日任务
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct PomoTemplate {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub items: Vec<PomoTemplateItem>,
 }
 
 /// 倒数日：距目标日期还有多少天
@@ -180,6 +225,9 @@ pub struct Countdown {
     pub label: String,
     #[serde(default)]
     pub date: String,
+    /// 每年重复（只取月日，下一次到期日自动顺延）
+    #[serde(default)]
+    pub yearly: bool,
 }
 
 impl Default for Countdown {
@@ -188,7 +236,28 @@ impl Default for Countdown {
             enabled: false,
             label: String::new(),
             date: String::new(),
+            yearly: false,
         }
+    }
+}
+
+/// 至少有一条可用的倒数日（新列表或旧单条字段）
+pub fn active_countdowns(s: &Settings) -> Vec<Countdown> {
+    let mut out: Vec<Countdown> = s
+        .countdowns
+        .iter()
+        .filter(|c| c.enabled && !c.date.trim().is_empty())
+        .cloned()
+        .collect();
+    if out.is_empty() && s.countdown.enabled && !s.countdown.date.trim().is_empty() {
+        out.push(s.countdown.clone());
+    }
+    out
+}
+
+impl Settings {
+    pub fn show_any_countdown(&self) -> bool {
+        !active_countdowns(self).is_empty()
     }
 }
 
@@ -248,6 +317,22 @@ pub struct Settings {
     pub pomodoro_rounds: u32,
     #[serde(default)]
     pub pomo_task: String,
+    #[serde(default = "default_long_break_min")]
+    pub pomodoro_long_break_min: u32,
+    #[serde(default = "default_long_interval")]
+    pub pomodoro_long_interval: u32,
+    #[serde(default = "default_true")]
+    pub pomodoro_auto_next: bool,
+    #[serde(default = "default_true")]
+    pub pomodoro_warn: bool,
+    #[serde(default = "default_true")]
+    pub breath_guide: bool,
+    #[serde(default)]
+    pub daily_goal_min: u32,
+    #[serde(default)]
+    pub timer_countup: bool,
+    #[serde(default)]
+    pub countdowns: Vec<Countdown>,
     #[serde(default = "default_true")]
     pub sound: bool,
     #[serde(default)]
@@ -276,6 +361,18 @@ pub struct Settings {
     pub mode: String,
     #[serde(default)]
     pub ai: AiSettings,
+    #[serde(default = "default_bg_noise")]
+    pub bg_noise: String,
+    #[serde(default = "default_bg_noise_volume")]
+    pub bg_noise_volume: u32,
+    #[serde(default)]
+    pub hourly_chime: bool,
+    #[serde(default)]
+    pub auto_quiet: bool,
+    #[serde(default)]
+    pub pomo_tasks: Vec<PomoTask>,
+    #[serde(default)]
+    pub pomo_templates: Vec<PomoTemplate>,
 }
 
 impl Default for Settings {
@@ -302,6 +399,14 @@ impl Default for Settings {
             pomodoro_break_min: default_break_min(),
             pomodoro_rounds: default_rounds(),
             pomo_task: String::new(),
+            pomodoro_long_break_min: default_long_break_min(),
+            pomodoro_long_interval: default_long_interval(),
+            pomodoro_auto_next: true,
+            pomodoro_warn: true,
+            breath_guide: true,
+            daily_goal_min: 0,
+            timer_countup: false,
+            countdowns: Vec::new(),
             sound: true,
             sound_file: String::new(),
             volume: DEFAULT_VOLUME,
@@ -316,6 +421,12 @@ impl Default for Settings {
             widget_window: None,
             mode: default_mode(),
             ai: AiSettings::default(),
+            bg_noise: default_bg_noise(),
+            bg_noise_volume: default_bg_noise_volume(),
+            hourly_chime: false,
+            auto_quiet: false,
+            pomo_tasks: Vec::new(),
+            pomo_templates: Vec::new(),
         }
     }
 }
@@ -348,11 +459,16 @@ pub struct TimerSnapshot {
     pub timer_remaining_ms: u64,
     pub timer_running: bool,
     pub timer_started: bool,
+    pub timer_countup: bool,
     pub pomo_work_ms: u64,
     pub pomo_break_ms: u64,
+    pub pomo_long_break_ms: u64,
+    pub pomo_long_interval: u32,
     pub pomo_rounds: u32,
     pub pomo_round: u32,
     pub pomo_phase: String,
+    pub pomo_long_break: bool,
+    pub pomo_auto_next: bool,
     pub pomo_remaining_ms: u64,
     pub pomo_running: bool,
     pub pomo_started: bool,

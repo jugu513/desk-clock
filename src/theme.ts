@@ -12,13 +12,13 @@ export interface WidgetColorDef {
 }
 
 export const WIDGET_COLORS: WidgetColorDef[] = [
-  { key: "paper", name: "暖纸", bg: "#f6efe1", rgb: "246, 239, 225", ink: "#3a3128", muted: "#857762", accent: "#b98b4a", accentInk: "#fffaf2", line: "rgba(58, 49, 40, 0.12)" },
-  { key: "cream", name: "米白", bg: "#fffaf0", rgb: "255, 250, 240", ink: "#3b352c", muted: "#8c8272", accent: "#c79a4e", accentInk: "#fffaf2", line: "rgba(59, 53, 44, 0.12)" },
-  { key: "amber", name: "暖黄", bg: "#ffe9b8", rgb: "255, 233, 184", ink: "#42351c", muted: "#94794a", accent: "#c58a1e", accentInk: "#fffaf2", line: "rgba(66, 53, 28, 0.12)" },
-  { key: "rose", name: "浅粉", bg: "#ffe1e3", rgb: "255, 225, 227", ink: "#432a2d", muted: "#9a6f73", accent: "#d47b84", accentInk: "#fffaf2", line: "rgba(67, 42, 45, 0.12)" },
-  { key: "mist", name: "雾蓝", bg: "#dce9f5", rgb: "220, 233, 245", ink: "#243447", muted: "#64798f", accent: "#5a8fc0", accentInk: "#fffaf2", line: "rgba(36, 52, 71, 0.12)" },
-  { key: "mint", name: "薄荷", bg: "#ddf1e0", rgb: "221, 241, 224", ink: "#23392a", muted: "#63836c", accent: "#5a9a6e", accentInk: "#fffaf2", line: "rgba(35, 57, 42, 0.12)" },
-  { key: "dark", name: "深色", bg: "#1f1d1b", rgb: "31, 29, 27", ink: "#f2ead9", muted: "#a89f8e", accent: "#d9b36c", accentInk: "#2a2003", line: "rgba(242, 234, 217, 0.16)", dark: true },
+  { key: "paper", name: "月白", bg: "#f2f5f8", rgb: "242, 245, 248", ink: "#1b232c", muted: "#64717e", accent: "#2f5fd0", accentInk: "#ffffff", line: "rgba(27, 35, 44, 0.12)" },
+  { key: "cream", name: "霜白", bg: "#ffffff", rgb: "255, 255, 255", ink: "#18202a", muted: "#62707d", accent: "#2f5fd0", accentInk: "#ffffff", line: "rgba(24, 32, 42, 0.12)" },
+  { key: "amber", name: "雾青", bg: "#e1f0ef", rgb: "225, 240, 239", ink: "#16302e", muted: "#54706d", accent: "#1f7f76", accentInk: "#ffffff", line: "rgba(22, 48, 46, 0.12)" },
+  { key: "rose", name: "樱粉", bg: "#fbe1ea", rgb: "251, 225, 234", ink: "#3f2430", muted: "#8a6070", accent: "#c25684", accentInk: "#ffffff", line: "rgba(63, 36, 48, 0.12)" },
+  { key: "mist", name: "雾蓝", bg: "#dce8f7", rgb: "220, 232, 247", ink: "#1b2d42", muted: "#5b7391", accent: "#3374c4", accentInk: "#ffffff", line: "rgba(27, 45, 66, 0.12)" },
+  { key: "mint", name: "薄荷", bg: "#dcf2e4", rgb: "220, 242, 228", ink: "#1c3527", muted: "#5a7d68", accent: "#2f8f5f", accentInk: "#ffffff", line: "rgba(28, 53, 39, 0.12)" },
+  { key: "dark", name: "石墨", bg: "#14191f", rgb: "20, 25, 31", ink: "#edf1f6", muted: "#9aa7b6", accent: "#7aa2ff", accentInk: "#0a1730", line: "rgba(237, 241, 246, 0.16)", dark: true },
 ];
 
 export function colorDef(key: string): WidgetColorDef {

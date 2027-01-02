@@ -128,6 +128,12 @@ export function playPomodoroDone(): void {
   tone(1047, 0.66, 0.45, 0.2);
 }
 
+/** 整点报时：短促两声，不做语音 */
+export function playChime(): void {
+  tone(659, 0, 0.16, 0.12);
+  tone(880, 0.2, 0.28, 0.1);
+}
+
 export function playForEvent(kind: string): void {
   if (volume <= 0) return;
   if (customBuffer) {

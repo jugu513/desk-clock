@@ -188,7 +188,7 @@ impl Store {
         self.save_stats(&Stats::default())
     }
 
-    /// AI 智能增强操作记录，新的在前，最多保留 100 条
+    /// 智能增强操作记录，新的在前，最多保留 100 条
     pub fn list_ai_history(&self) -> Vec<AiHistoryEntry> {
         read_json(&self.ai_history_path()).unwrap_or_default()
     }
@@ -274,7 +274,58 @@ impl Store {
             .collect();
         s.countdown.label = truncate_chars(&s.countdown.label, 24);
         s.countdown.date = normalize_date(&s.countdown.date);
+        s.pomodoro_long_break_min = s.pomodoro_long_break_min.clamp(1, 120);
+        s.daily_goal_min = s.daily_goal_min.min(1440);
+        s.pomodoro_long_interval = s.pomodoro_long_interval.min(12);
+        // 旧数据只有单条 countdown：启用且列表为空时迁移进列表
+        if s.countdowns.is_empty() && s.countdown.enabled && !s.countdown.date.is_empty() {
+            s.countdowns.push(s.countdown.clone());
+        }
+        s.countdowns = s
+            .countdowns
+            .into_iter()
+            .map(|c| Countdown {
+                enabled: c.enabled,
+                label: truncate_chars(c.label.trim(), 24),
+                date: normalize_date(&c.date),
+                yearly: c.yearly,
+            })
+            .take(8)
+            .collect();
+        // 列表第一条同步回旧字段，保持旧版本读取兼容
+        if let Some(first) = s.countdowns.first() {
+            s.countdown = first.clone();
+        } else {
+            s.countdown.enabled = false;
+            s.countdown.label.clear();
+            s.countdown.date.clear();
+            s.countdown.yearly = false;
+        }
         s.backup_keep = s.backup_keep.clamp(1, 100);
+        s.pomo_templates = s
+            .pomo_templates
+            .into_iter()
+            .filter_map(|t| {
+                let name = truncate_chars(t.name.trim(), 20);
+                let items: Vec<PomoTemplateItem> = t
+                    .items
+                    .into_iter()
+                    .filter_map(|i| {
+                        let title = truncate_chars(i.title.trim(), 40);
+                        if title.is_empty() {
+                            return None;
+                        }
+                        Some(PomoTemplateItem { title, est: i.est.clamp(1, 20) })
+                    })
+                    .take(12)
+                    .collect();
+                if name.is_empty() || items.is_empty() {
+                    return None;
+                }
+                Some(PomoTemplate { name, items })
+            })
+            .take(8)
+            .collect();
         s.mode = valid_mode(&s.mode);
         s.ai.mode = crate::ai::valid_mode(&s.ai.mode);
         s.ai.base_url = s.ai.base_url.trim().trim_end_matches('/').to_string();
@@ -282,15 +333,15 @@ impl Store {
             return Err(crate::ai::AI_BASE_URL_ERROR.into());
         }
         if s.ai.base_url.chars().count() > 300 {
-            return Err("AI 接口地址太长".into());
+            return Err("接口地址太长".into());
         }
         s.ai.model = s.ai.model.trim().to_string();
         if s.ai.model.chars().count() > 60 {
-            return Err("AI 模型名太长，最多 60 个字符".into());
+            return Err("模型名最多 60 个字符".into());
         }
         s.ai.api_key = s.ai.api_key.trim().to_string();
         if s.ai.api_key.chars().count() > 200 {
-            return Err("AI 密钥太长".into());
+            return Err("密钥太长".into());
         }
         for hk in [&mut s.hotkey_toggle, &mut s.hotkey_pomodoro] {
             *hk = hk.trim().to_string();
@@ -641,6 +692,33 @@ mod tests {
     }
 
     #[test]
+    fn pomo_templates_normalized() {
+        let (_dir, mut store) = new_store();
+        let mut s = store.settings.clone();
+        s.pomo_templates = vec![
+            PomoTemplate {
+                name: "  写周报  ".into(),
+                items: vec![
+                    PomoTemplateItem { title: "  写周报 ".into(), est: 99 },
+                    PomoTemplateItem { title: "   ".into(), est: 1 },
+                    PomoTemplateItem { title: "复盘".into(), est: 0 },
+                ],
+            },
+            PomoTemplate { name: "  ".into(), items: vec![PomoTemplateItem { title: "x".into(), est: 1 }] },
+            PomoTemplate { name: "空".into(), items: vec![] },
+        ];
+        let saved = store.update_settings(s).unwrap();
+        assert_eq!(saved.pomo_templates.len(), 1);
+        assert_eq!(saved.pomo_templates[0].name, "写周报");
+        assert_eq!(saved.pomo_templates[0].items.len(), 2);
+        assert_eq!(saved.pomo_templates[0].items[0].title, "写周报");
+        assert_eq!(saved.pomo_templates[0].items[0].est, 20);
+        assert_eq!(saved.pomo_templates[0].items[1].est, 1);
+        let reloaded = Store::load_at(store.root_dir.clone(), Some(store.data_dir.clone()));
+        assert_eq!(reloaded.settings.pomo_templates[0].items.len(), 2);
+    }
+
+    #[test]
     fn backup_rotation_and_export_import() {
         let (dir, mut store) = new_store();
         store.settings.backup_keep = 2;
@@ -699,6 +777,8 @@ mod tests {
         s.quiet_start = "21:5".into();
         s.quiet_end = "7:30".into();
         s.pomo_task = "  写周报  ".into();
+        s.daily_goal_min = 9999;
+        s.breath_guide = false;
         s.world_clocks = vec![
             WorldClock { label: " 东京 ".into(), tz: " Asia/Tokyo ".into() },
             WorldClock { label: "空".into(), tz: "   ".into() },
@@ -708,6 +788,7 @@ mod tests {
             enabled: true,
             label: "  发版 ".into(),
             date: "2027-2-5".into(),
+            yearly: false,
         };
         let saved = store.update_settings(s).unwrap();
         assert_eq!(saved.volume, 100);
@@ -715,16 +796,19 @@ mod tests {
         assert_eq!(saved.quiet_start, "");
         assert_eq!(saved.quiet_end, "07:30");
         assert_eq!(saved.pomo_task, "写周报");
+        assert_eq!(saved.daily_goal_min, 1440);
+        assert!(!saved.breath_guide);
         assert_eq!(saved.world_clocks.len(), 2);
         assert_eq!(saved.world_clocks[0].label, "东京");
         assert_eq!(saved.world_clocks[0].tz, "Asia/Tokyo");
         assert_eq!(saved.world_clocks[1].tz, "Europe/London");
         assert!(saved.countdown.enabled);
+        assert_eq!(saved.countdowns.len(), 1);
         assert_eq!(saved.countdown.label, "发版");
         assert_eq!(saved.countdown.date, "2027-02-05");
 
         let mut bad_date = store.settings.clone();
-        bad_date.countdown.date = "2027-13-40".into();
+        bad_date.countdowns[0].date = "2027-13-40".into();
         bad_date.volume = 0;
         let saved = store.update_settings(bad_date).unwrap();
         assert_eq!(saved.countdown.date, "");
