@@ -175,6 +175,30 @@ check(read("src/config.ts").includes("断点续计") && read("src/config.ts").in
 check(readme.includes("https://github.com/jugu513/desk-notes"), "README 有便签贴链接");
 check(read("src/config.ts").includes("https://github.com/jugu513/desk-notes"), "关于页有便签贴链接");
 
+// 外部审查共性问题修复
+const uiTs = read("src/ui.ts");
+const widgetTs = read("src/widget.ts");
+const configTs = read("src/config.ts");
+check(read("index.html").includes('rel="icon" href="data:,"'), "index.html 内联 favicon");
+check(uiTs.includes("setupDialog") && uiTs.includes("aria-labelledby") && uiTs.includes("data-autofocus"), "弹窗共用焦点陷阱与标题关联");
+check(uiTs.includes("getClientRects().length > 0"), "焦点陷阱只算可见可聚焦元素");
+check(uiTs.includes("shiftKey") && uiTs.includes("focusin"), "弹窗支持 Shift+Tab 与焦点逃逸处理");
+check(settingsTs.includes("setupDialog("), "卸载对话框使用共用焦点陷阱");
+check(widgetTs.includes('aria-label="时钟模式"') && widgetTs.includes("aria-pressed"), "挂件图标按钮有 aria-label 与 aria-pressed");
+check(settingsTs.includes('aria-label="${c.name}"') && settingsTs.includes("aria-pressed"), "设置图标按钮有 aria-label 与 aria-pressed");
+check(settingsTs.includes("saveQueue") && settingsTs.includes("saveQueue.then(run, run)"), "设置保存串行队列");
+check(
+  settingsTs.includes("AbortController") &&
+    settingsTs.includes("UPDATE_TIMEOUT_MS = 8000") &&
+    settingsTs.includes('RELEASE_URL_PREFIX = "https://github.com/jugu513/desk-clock/"'),
+  "检查更新超时与下载链接校验",
+);
+check(mockTs.includes("自定义接口地址时必须填写自己的 API 密钥") && mockTs.includes("自定义接口地址时请填写模型名"), "mock 自定义接口缺密钥 / 模型报错与 Rust 一致");
+check(mockTs.includes("热键不能为空"), "mock 空热键报错与 Rust 一致");
+check(mockTs.includes("TextEncoder"), "mock 数据占用按 UTF-8 字节统计");
+check(settingsTs.includes("指令已修改，请重新生成计划") && settingsTs.includes("aiPlanInstruction"), "AI 计划指令快照与作废提示");
+check(configTs.includes("修改指令即作废旧计划"), "更新日志含本轮修复摘要");
+
 if (failed) {
   console.error(`\n${failed} 项未通过`);
   process.exit(1);

@@ -47,12 +47,12 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     <div class="w-shell" data-style="card" data-mode="clock">
       <div class="w-card" data-tauri-drag-region>
         <div class="w-bar">
-          <button class="w-btn" data-act="mode" data-mode="clock" title="时钟">${iconSvg("clock", 14)}</button>
-          <button class="w-btn" data-act="mode" data-mode="timer" title="计时器">${iconSvg("timer", 14)}</button>
-          <button class="w-btn" data-act="mode" data-mode="pomodoro" title="番茄钟">${iconSvg("tomato", 14)}</button>
+          <button class="w-btn" data-act="mode" data-mode="clock" title="时钟" aria-label="时钟模式" aria-pressed="false">${iconSvg("clock", 14)}</button>
+          <button class="w-btn" data-act="mode" data-mode="timer" title="计时器" aria-label="计时器模式" aria-pressed="false">${iconSvg("timer", 14)}</button>
+          <button class="w-btn" data-act="mode" data-mode="pomodoro" title="番茄钟" aria-label="番茄钟模式" aria-pressed="false">${iconSvg("tomato", 14)}</button>
           <span class="w-spacer" data-tauri-drag-region></span>
-          <button class="w-btn" data-act="settings" title="设置">${iconSvg("gear", 14)}</button>
-          <button class="w-btn" data-act="hide" title="隐藏挂件">${iconSvg("hide", 14)}</button>
+          <button class="w-btn" data-act="settings" title="设置" aria-label="设置">${iconSvg("gear", 14)}</button>
+          <button class="w-btn" data-act="hide" title="隐藏挂件" aria-label="隐藏挂件">${iconSvg("hide", 14)}</button>
         </div>
         <div class="w-main" data-tauri-drag-region>
           <div class="w-clock">
@@ -186,7 +186,9 @@ export async function mountWidget(root: HTMLElement, label: string): Promise<voi
     timerEl.classList.toggle("hidden", timer.mode !== "timer");
     pomoEl.classList.toggle("hidden", timer.mode !== "pomodoro");
     shell.querySelectorAll<HTMLElement>(".w-bar [data-act='mode']").forEach((btn) => {
-      btn.classList.toggle("on", btn.dataset.mode === timer.mode);
+      const on = btn.dataset.mode === timer.mode;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
     });
   }
 

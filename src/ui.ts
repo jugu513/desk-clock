@@ -39,6 +39,76 @@ export function toast(message: string, ms = 2200): void {
   toastTimer = window.setTimeout(() => node?.classList.remove("show"), ms);
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const dialogStack: HTMLElement[] = [];
+let dialogTitleSeq = 0;
+
+function ensureDialogLabel(box: HTMLElement): void {
+  if (box.hasAttribute("aria-label") || box.hasAttribute("aria-labelledby")) return;
+  const heading = box.querySelector<HTMLElement>("h2, h3");
+  if (!heading) return;
+  if (!heading.id) {
+    dialogTitleSeq += 1;
+    heading.id = `dialog-title-${dialogTitleSeq}`;
+  }
+  box.setAttribute("aria-labelledby", heading.id);
+}
+
+export function setupDialog(box: HTMLElement): () => void {
+  ensureDialogLabel(box);
+  const previous = document.activeElement as HTMLElement | null;
+  const focusables = (): HTMLElement[] =>
+    Array.from(box.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((el) => el.getClientRects().length > 0);
+  if (!box.hasAttribute("tabindex")) box.setAttribute("tabindex", "-1");
+  const initial = box.querySelector<HTMLElement>("[data-autofocus]") || focusables()[0] || box;
+  initial.focus();
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key !== "Tab") return;
+    if (dialogStack[dialogStack.length - 1] !== box) return;
+    const list = focusables();
+    if (!list.length) {
+      e.preventDefault();
+      box.focus();
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    const index = active ? list.indexOf(active) : -1;
+    if (index === -1) {
+      e.preventDefault();
+      (e.shiftKey ? list[list.length - 1] : list[0]).focus();
+      return;
+    }
+    if (e.shiftKey && index === 0) {
+      e.preventDefault();
+      list[list.length - 1].focus();
+    } else if (!e.shiftKey && index === list.length - 1) {
+      e.preventDefault();
+      list[0].focus();
+    }
+  };
+
+  const onFocusIn = (e: FocusEvent): void => {
+    if (dialogStack[dialogStack.length - 1] !== box) return;
+    const target = e.target as Node | null;
+    if (target && box.contains(target)) return;
+    (focusables()[0] || box).focus();
+  };
+
+  dialogStack.push(box);
+  document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("focusin", onFocusIn);
+
+  return () => {
+    const idx = dialogStack.lastIndexOf(box);
+    if (idx >= 0) dialogStack.splice(idx, 1);
+    document.removeEventListener("keydown", onKeyDown);
+    document.removeEventListener("focusin", onFocusIn);
+    if (previous && previous.isConnected && typeof previous.focus === "function") previous.focus();
+  };
+}
+
 export function modalConfirm(opts: { title: string; message: string; confirmText?: string; cancelText?: string; danger?: boolean }): Promise<boolean> {
   return new Promise((resolve) => {
     const wrap = document.createElement("div");
@@ -49,13 +119,16 @@ export function modalConfirm(opts: { title: string; message: string; confirmText
         <p>${escapeHtml(opts.message)}</p>
         <div class="modal-actions">
           <button class="btn" data-v="0">${escapeHtml(opts.cancelText || "取消")}</button>
-          <button class="btn ${opts.danger ? "btn-danger" : "btn-primary"}" data-v="1">${escapeHtml(opts.confirmText || "确定")}</button>
+          <button class="btn ${opts.danger ? "btn-danger" : "btn-primary"}" data-v="1" data-autofocus>${escapeHtml(opts.confirmText || "确定")}</button>
         </div>
       </div>`;
     document.body.appendChild(wrap);
+    const box = wrap.querySelector<HTMLElement>(".modal-box")!;
     let onKey: (e: KeyboardEvent) => void;
+    let releaseDialog: () => void = () => {};
     const done = (v: boolean) => {
       document.removeEventListener("keydown", onKey);
+      releaseDialog();
       wrap.remove();
       resolve(v);
     };
@@ -73,7 +146,7 @@ export function modalConfirm(opts: { title: string; message: string; confirmText
       if (v === "0") done(false);
       if (v === "1") done(true);
     });
-    (wrap.querySelector('[data-v="1"]') as HTMLElement)?.focus();
+    releaseDialog = setupDialog(box);
   });
 }
 

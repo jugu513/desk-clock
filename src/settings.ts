@@ -4,7 +4,7 @@ import { recentDays, todayKey } from "./extra";
 import { previewSound } from "./sound";
 import { applyAppTheme, WIDGET_COLORS } from "./theme";
 import type { AiHistoryEntry, AiPlan, DataUsage, Settings, Stats, WorldClock } from "./types";
-import { $, escapeHtml, formatBytes, formatDateTime, iconSvg, modalConfirm, toast } from "./ui";
+import { $, escapeHtml, formatBytes, formatDateTime, iconSvg, modalConfirm, setupDialog, toast } from "./ui";
 import { windowReady } from "./win";
 
 type STab = "general" | "appearance" | "timer" | "ai" | "data" | "about";
@@ -19,6 +19,9 @@ const AI_CHOICE_LABELS: Record<string, string> = {
 
 const AI_BASE_URL_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
 const AI_DISABLED_ERROR = "AI 智能增强未开启，请先到设置里开启";
+const AI_PLAN_STALE_MESSAGE = "指令已修改，请重新生成计划";
+const UPDATE_TIMEOUT_MS = 8000;
+const RELEASE_URL_PREFIX = "https://github.com/jugu513/desk-clock/";
 
 function aiCharLen(s: string): number {
   return Array.from(s).length;
@@ -109,17 +112,23 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     render();
   }
 
-  async function save(patch: Partial<Settings>, message?: string): Promise<void> {
-    if (!settings) return;
-    try {
-      const saved = await api.saveSettings({ ...settings, ...patch });
-      settings = saved;
-      applyAppTheme(saved.theme);
-      if (message) toast(message);
-      render();
-    } catch (e) {
-      toast(String(e));
-    }
+  let saveQueue: Promise<void> = Promise.resolve();
+
+  function save(patch: Partial<Settings>, message?: string): Promise<void> {
+    const run = async (): Promise<void> => {
+      if (!settings) return;
+      try {
+        const saved = await api.saveSettings({ ...settings, ...patch });
+        settings = saved;
+        applyAppTheme(saved.theme);
+        if (message) toast(message);
+        render();
+      } catch (e) {
+        toast(String(e));
+      }
+    };
+    saveQueue = saveQueue.then(run, run);
+    return saveQueue;
   }
 
   function render(): void {
@@ -167,7 +176,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <p class="panel-sub">只影响设置窗口。挂件的配色在下面单独选。</p>
         <div class="seg" id="theme-seg">
           ${(["light", "dark", "system"] as const)
-            .map((t) => `<button class="seg-btn ${s.theme === t ? "on" : ""}" data-theme="${t}">${t === "light" ? "浅色" : t === "dark" ? "深色" : "跟随系统"}</button>`)
+            .map((t) => `<button class="seg-btn ${s.theme === t ? "on" : ""}" data-theme="${t}" aria-pressed="${s.theme === t ? "true" : "false"}">${t === "light" ? "浅色" : t === "dark" ? "深色" : "跟随系统"}</button>`)
             .join("")}
         </div>
       </div>
@@ -175,11 +184,11 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <h3>挂件样式</h3>
         <div class="seg" id="style-seg">
           ${(["card", "plain", "minimal"] as const)
-            .map((t) => `<button class="seg-btn ${s.widget_style === t ? "on" : ""}" data-style="${t}">${t === "card" ? "卡片" : t === "plain" ? "简洁数字" : "极简"}</button>`)
+            .map((t) => `<button class="seg-btn ${s.widget_style === t ? "on" : ""}" data-style="${t}" aria-pressed="${s.widget_style === t ? "true" : "false"}">${t === "card" ? "卡片" : t === "plain" ? "简洁数字" : "极简"}</button>`)
             .join("")}
         </div>
         <div class="field-row"><span>配色</span><div class="swatches">${WIDGET_COLORS.map(
-          (c) => `<button class="swatch ${c.key === s.widget_color ? "on" : ""}" data-color="${c.key}" title="${c.name}" style="background:${c.bg}"></button>`,
+          (c) => `<button class="swatch ${c.key === s.widget_color ? "on" : ""}" data-color="${c.key}" title="${c.name}" aria-label="${c.name}" aria-pressed="${c.key === s.widget_color ? "true" : "false"}" style="background:${c.bg}"></button>`,
         ).join("")}</div></div>
         <label class="range-row"><span>透明度 <b id="op-val">${Math.round(s.opacity * 100)}%</b></span>
           <input type="range" id="set-opacity" min="0.35" max="1" step="0.01" value="${s.opacity}" /></label>
@@ -190,8 +199,8 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <h3>时间显示</h3>
         <div class="field-row"><span>时间格式</span>
           <div class="seg" id="format-seg">
-            <button class="seg-btn ${s.time_format === "24" ? "on" : ""}" data-format="24">24 小时</button>
-            <button class="seg-btn ${s.time_format === "12" ? "on" : ""}" data-format="12">12 小时</button>
+            <button class="seg-btn ${s.time_format === "24" ? "on" : ""}" data-format="24" aria-pressed="${s.time_format === "24" ? "true" : "false"}">24 小时</button>
+            <button class="seg-btn ${s.time_format === "12" ? "on" : ""}" data-format="12" aria-pressed="${s.time_format === "12" ? "true" : "false"}">12 小时</button>
           </div>
         </div>
         <label class="check"><input type="checkbox" id="set-seconds" ${s.show_seconds ? "checked" : ""} /> 显示秒</label>
@@ -338,6 +347,28 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       .join("");
   }
 
+  function syncAiPlanDom(): void {
+    const box = document.getElementById("ai-plan-box");
+    const planEl = document.getElementById("ai-plan");
+    const reviewEl = document.getElementById("ai-review");
+    const metaEl = document.getElementById("ai-meta");
+    const resultEl = document.getElementById("ai-result");
+    const confirmBtn = document.getElementById("ai-confirm") as HTMLButtonElement | null;
+    if (planEl) planEl.textContent = "";
+    if (reviewEl) reviewEl.innerHTML = "";
+    metaEl?.remove();
+    if (resultEl) resultEl.innerHTML = aiResultMessages.map((m) => `<div>${escapeHtml(m)}</div>`).join("");
+    if (confirmBtn) confirmBtn.disabled = true;
+    if (box) box.classList.remove("hidden");
+  }
+
+  function invalidateAiPlan(message = AI_PLAN_STALE_MESSAGE): void {
+    aiPlan = null;
+    aiPlanInstruction = "";
+    aiResultMessages = [message];
+    syncAiPlanDom();
+  }
+
   function renderAi(): void {
     const s = settings!;
     const ai = s.ai || { enabled: true, mode: "standard", base_url: "", model: "", api_key: "" };
@@ -363,9 +394,9 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       <div class="panel">
         <h3>三档模式</h3>
         <div class="seg" id="ai-mode-seg">
-          <button class="seg-btn ${aiModeDraft === "fast" ? "on" : ""}" data-ai-mode="fast">快速</button>
-          <button class="seg-btn ${aiModeDraft === "standard" ? "on" : ""}" data-ai-mode="standard">标准</button>
-          <button class="seg-btn ${aiModeDraft === "precise" ? "on" : ""}" data-ai-mode="precise">精准</button>
+          <button class="seg-btn ${aiModeDraft === "fast" ? "on" : ""}" data-ai-mode="fast" aria-pressed="${aiModeDraft === "fast" ? "true" : "false"}">快速</button>
+          <button class="seg-btn ${aiModeDraft === "standard" ? "on" : ""}" data-ai-mode="standard" aria-pressed="${aiModeDraft === "standard" ? "true" : "false"}">标准</button>
+          <button class="seg-btn ${aiModeDraft === "precise" ? "on" : ""}" data-ai-mode="precise" aria-pressed="${aiModeDraft === "precise" ? "true" : "false"}">精准</button>
         </div>
         <p class="panel-sub" style="margin-top:10px">快速：一轮完成；标准：生成后复核一轮（默认）；精准：多轮复核直到通过。</p>
       </div>
@@ -397,7 +428,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           <pre class="ai-plan" id="ai-plan">${planText}</pre>
           <div class="ai-review" id="ai-review">${reviewHtml}</div>
           ${metaHtml}
-          <div class="row-actions" style="margin-top:10px"><button class="btn btn-primary ai-confirm" id="ai-confirm">确认执行</button></div>
+          <div class="row-actions" style="margin-top:10px"><button class="btn btn-primary ai-confirm" id="ai-confirm" ${aiPlan ? "" : "disabled"}>确认执行</button></div>
           <div class="ai-result" id="ai-result">${resultHtml}</div>
         </div>
       </div>
@@ -496,18 +527,24 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     const box = document.getElementById("update-result");
     if (!box) return;
     box.textContent = "正在检查…";
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), UPDATE_TIMEOUT_MS);
     try {
-      const res = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" } });
+      const res = await fetch(RELEASES_API, { headers: { Accept: "application/vnd.github+json" }, signal: ctrl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const latest = parseVersion(data);
       if (latest && versionNewer(latest, APP_VERSION)) {
-        box.innerHTML = `发现新版本 v${escapeHtml(latest)} <button class="btn btn-sm" data-url="${escapeHtml(String(data.html_url || RELEASES_PAGE))}">去下载</button>`;
+        const rawUrl = String(data.html_url || "");
+        const url = rawUrl.startsWith(RELEASE_URL_PREFIX) ? rawUrl : RELEASES_PAGE;
+        box.innerHTML = `发现新版本 v${escapeHtml(latest)} <button class="btn btn-sm" data-url="${escapeHtml(url)}">去下载</button>`;
       } else {
         box.textContent = "已经是最新版本。";
       }
     } catch {
       box.textContent = "检查失败，稍后再试。";
+    } finally {
+      window.clearTimeout(timer);
     }
   }
 
@@ -519,15 +556,18 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         <h3>卸载${APP_NAME}</h3>
         <p>将删除快捷方式和程序文件。要同时删除设置和备份吗？</p>
         <div class="modal-actions three">
-          <button class="btn" data-v="cancel">取消</button>
+          <button class="btn" data-v="cancel" data-autofocus>取消</button>
           <button class="btn" data-v="keep">保留数据</button>
           <button class="btn btn-danger" data-v="delete">删除数据</button>
         </div>
       </div>`;
     document.body.appendChild(wrap);
+    const box = wrap.querySelector<HTMLElement>(".modal-box")!;
     let onKey: (e: KeyboardEvent) => void;
+    let releaseDialog: () => void = () => {};
     const close = () => {
       document.removeEventListener("keydown", onKey);
+      releaseDialog();
       wrap.remove();
     };
     onKey = (e: KeyboardEvent) => {
@@ -558,6 +598,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
         }
       })();
     });
+    releaseDialog = setupDialog(box);
   }
 
   // 点击委托
@@ -573,7 +614,9 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       const m = aiModeBtn.dataset.aiMode;
       aiModeDraft = m === "fast" || m === "precise" ? m : "standard";
       root.querySelectorAll<HTMLElement>("#ai-mode-seg .seg-btn").forEach((el) => {
-        el.classList.toggle("on", el.dataset.aiMode === aiModeDraft);
+        const on = el.dataset.aiMode === aiModeDraft;
+        el.classList.toggle("on", on);
+        el.setAttribute("aria-pressed", on ? "true" : "false");
       });
       return;
     }
@@ -582,6 +625,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       const input = document.getElementById("ai-input") as HTMLTextAreaElement | null;
       if (input) input.value = aiSample.dataset.aiSample;
       aiDraftInstruction = aiSample.dataset.aiSample;
+      if (aiPlan) invalidateAiPlan();
       return;
     }
     const go = t.closest("[data-go]") as HTMLElement | null;
@@ -753,7 +797,17 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           return;
         }
         try {
-          aiPlan = await api.aiPlanClock(instruction);
+          const plan = await api.aiPlanClock(instruction);
+          const current = ((document.getElementById("ai-input") as HTMLTextAreaElement | null)?.value || "").trim();
+          if (current !== instruction) {
+            aiPlan = null;
+            aiPlanInstruction = "";
+            aiResultMessages = [AI_PLAN_STALE_MESSAGE];
+            renderAi();
+            toast(AI_PLAN_STALE_MESSAGE);
+            return;
+          }
+          aiPlan = plan;
           aiPlanInstruction = instruction;
           aiResultMessages = [];
           renderAi();
@@ -773,9 +827,18 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
           toast("请先生成计划");
           return;
         }
+        const input = document.getElementById("ai-input") as HTMLTextAreaElement | null;
+        const current = (input ? input.value : aiDraftInstruction).trim();
+        if (current !== aiPlanInstruction) {
+          invalidateAiPlan();
+          toast(AI_PLAN_STALE_MESSAGE);
+          return;
+        }
         try {
-          const res = await api.aiApplyClock(aiPlanInstruction || aiDraftInstruction, aiPlan);
+          const res = await api.aiApplyClock(aiPlanInstruction, aiPlan);
           aiResultMessages = res.messages && res.messages.length ? res.messages : ["已执行"];
+          aiPlan = null;
+          aiPlanInstruction = "";
           settings = await api.getSettings();
           aiHistory = await api.aiHistoryList().catch(() => aiHistory);
           renderAi();
@@ -943,6 +1006,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
     }
     if (t.classList.contains("ai-input")) {
       aiDraftInstruction = t.value;
+      if (aiPlan) invalidateAiPlan();
     }
   });
 

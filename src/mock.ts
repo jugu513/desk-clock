@@ -85,9 +85,22 @@ function normalizeAiMode(m: any): T.AiSettings["mode"] {
 
 const AI_BASE_URL_ERROR = "为了安全，AI 智能增强接口地址请使用 https://（本机调试可用 http://localhost 或 http://127.0.0.1）";
 const AI_DISABLED_ERROR = "AI 智能增强未开启，请先到设置里开启";
+const AI_BUILTIN_BASE = "https://spark-api-open.xf-yun.com/v1";
+const AI_MODEL_MISSING_ERROR = "自定义接口地址时请填写模型名；不填请把接口地址留空以使用内置免费模型";
+const AI_KEY_MISSING_ERROR = "自定义接口地址时必须填写自己的 API 密钥；不填请把接口地址留空以使用内置免费模型";
+const HOTKEY_EMPTY_ERROR = "热键不能为空";
 
 function aiCharLen(s: string): number {
   return Array.from(s).length;
+}
+
+function truncateChars(s: string, max: number): string {
+  const chars = Array.from(s);
+  return chars.length > max ? chars.slice(0, max).join("") : s;
+}
+
+function isBuiltinAi(ai: T.AiSettings): boolean {
+  return !ai.base_url || ai.base_url === AI_BUILTIN_BASE;
 }
 
 function validAiBaseUrl(base: string): boolean {
@@ -526,21 +539,29 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       next.font_size = Math.min(140, Math.max(20, Number(next.font_size) || 48));
       next.volume = Math.min(100, Math.max(0, Number.isFinite(Number(next.volume)) ? Number(next.volume) : 70));
       next.sound_file = String(next.sound_file || "").trim();
-      next.pomo_task = String(next.pomo_task || "").trim().slice(0, 40);
+      next.pomo_task = truncateChars(String(next.pomo_task || "").trim(), 40);
       next.world_clocks = (next.world_clocks || [])
         .filter((w) => w && String(w.tz || "").trim())
         .slice(0, 8)
-        .map((w) => ({ label: String(w.label || "").trim(), tz: String(w.tz).trim() }));
+        .map((w) => ({ label: truncateChars(String(w.label || "").trim(), 24), tz: String(w.tz).trim() }));
       next.countdown = {
         enabled: !!next.countdown?.enabled,
-        label: String(next.countdown?.label || "").trim(),
+        label: truncateChars(String(next.countdown?.label || "").trim(), 24),
         date: String(next.countdown?.date || "").trim(),
       };
+      next.backup_keep = Math.min(100, Math.max(1, Number(next.backup_keep) || 10));
       next.ai = normalizeAi(args.settings?.ai ?? old.ai);
       if (!validAiBaseUrl(next.ai.base_url)) throw new Error(AI_BASE_URL_ERROR);
       if (aiCharLen(next.ai.base_url) > 300) throw new Error("AI 接口地址太长");
       if (aiCharLen(next.ai.model) > 60) throw new Error("AI 模型名太长，最多 60 个字符");
       if (aiCharLen(next.ai.api_key) > 200) throw new Error("AI 密钥太长");
+      if (!isBuiltinAi(next.ai)) {
+        if (!next.ai.api_key) throw new Error(AI_KEY_MISSING_ERROR);
+        if (!next.ai.model) throw new Error(AI_MODEL_MISSING_ERROR);
+      }
+      next.hotkey_toggle = String(next.hotkey_toggle ?? "").trim();
+      next.hotkey_pomodoro = String(next.hotkey_pomodoro ?? "").trim();
+      if (!next.hotkey_toggle || !next.hotkey_pomodoro) throw new Error(HOTKEY_EMPTY_ERROR);
       s.settings = next;
       save(s);
       applySettings(s.settings);
@@ -729,12 +750,12 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "set_data_dir":
       throw new Error("浏览器预览不支持修改数据目录");
     case "data_usage": {
-      const raw = JSON.stringify(s);
+      const bytes = new TextEncoder().encode(JSON.stringify(s)).length;
       const backups = s.settings.last_backup ? 1 : 0;
       return {
         paths: mockPaths(),
-        data_bytes: raw.length + backups * 1024,
-        settings_bytes: raw.length,
+        data_bytes: bytes + backups * 1024,
+        settings_bytes: bytes,
         backups_bytes: backups * 1024,
         backup_count: backups,
         webview_bytes: 0,
@@ -765,7 +786,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
     case "ai_plan_clock": {
       const instruction = String(args.instruction || "").trim();
       if (!instruction) throw new Error("请输入指令");
-      if (instruction.length > 500) throw new Error("指令太长，最多 500 个字");
+      if (aiCharLen(instruction) > 500) throw new Error("指令太长，最多 500 个字");
       if (!s.settings.ai.enabled) throw new Error(AI_DISABLED_ERROR);
       return mockAiPlan(instruction, s.settings.ai);
     }
@@ -866,7 +887,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
             if (kv.work !== undefined) s.settings.pomodoro_work_min = Math.min(180, Math.max(1, Number(kv.work) || 25));
             if (kv.break !== undefined) s.settings.pomodoro_break_min = Math.min(60, Math.max(1, Number(kv.break) || 5));
             if (kv.rounds !== undefined) s.settings.pomodoro_rounds = Math.min(12, Math.max(1, Number(kv.rounds) || 4));
-            if (kv.task !== undefined) s.settings.pomo_task = kv.task.trim().slice(0, 40);
+            if (kv.task !== undefined) s.settings.pomo_task = truncateChars(kv.task.trim(), 40);
             applySettings(s.settings);
             settingsChanged = true;
             messages.push("番茄钟参数已更新");
@@ -933,7 +954,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
             break;
           }
           case "world_add": {
-            const label = (pos[0] || "").trim().slice(0, 24);
+            const label = truncateChars((pos[0] || "").trim(), 24);
             const tz = (kv.tz || "").trim();
             if (!label || !tz) throw new Error("world_add 参数不完整");
             const idx = s.settings.world_clocks.findIndex(
@@ -967,7 +988,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
             break;
           }
           case "countdown": {
-            const label = (pos[0] || "").trim().slice(0, 24);
+            const label = truncateChars((pos[0] || "").trim(), 24);
             const dm = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec((kv.date || "").trim());
             if (!label || !dm) throw new Error("countdown 参数不完整或日期格式不对");
             const date = `${dm[1]}-${String(Number(dm[2])).padStart(2, "0")}-${String(Number(dm[3])).padStart(2, "0")}`;
@@ -993,7 +1014,7 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       const entry: T.AiHistoryEntry = {
         id: historyId,
         at: mockLocalTime(),
-        instruction: String(args.instruction || "").trim().slice(0, 500),
+        instruction: truncateChars(String(args.instruction || "").trim(), 500),
         mode: String(planMeta.mode || s.settings.ai.mode || "standard"),
         plan: planText,
         review: String(planMeta.review || ""),
@@ -1034,16 +1055,16 @@ export async function mockInvoke(cmd: string, args: Record<string, any>): Promis
       s.settings.pomodoro_work_min = Math.min(180, Math.max(1, Number(undo.pomodoro_work_min) || 25));
       s.settings.pomodoro_break_min = Math.min(60, Math.max(1, Number(undo.pomodoro_break_min) || 5));
       s.settings.pomodoro_rounds = Math.min(12, Math.max(1, Number(undo.pomodoro_rounds) || 4));
-      s.settings.pomo_task = String(undo.pomo_task || "").trim().slice(0, 40);
+      s.settings.pomo_task = truncateChars(String(undo.pomo_task || "").trim(), 40);
       s.settings.world_clocks = Array.isArray(undo.world_clocks)
         ? undo.world_clocks
             .filter((w: any) => w && String(w.tz || "").trim())
             .slice(0, 8)
-            .map((w: any) => ({ label: String(w.label || "").trim(), tz: String(w.tz).trim() }))
+            .map((w: any) => ({ label: truncateChars(String(w.label || "").trim(), 24), tz: String(w.tz).trim() }))
         : [];
       s.settings.countdown = {
         enabled: !!undo.countdown?.enabled,
-        label: String(undo.countdown?.label || "").trim().slice(0, 24),
+        label: truncateChars(String(undo.countdown?.label || "").trim(), 24),
         date: String(undo.countdown?.date || "").trim(),
       };
       e.mode = s.settings.mode;

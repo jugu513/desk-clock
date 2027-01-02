@@ -85,10 +85,14 @@ try {
   const barAfter = await page.locator(".w-bar").evaluate((el) => getComputedStyle(el).opacity);
   check(barBefore === "0" && barAfter === "1", "悬停出现操作按钮");
   check((await page.locator(".w-bar [data-act]").count()) === 5, "悬停按钮含切换 / 设置 / 隐藏");
+  const wBarLabels = await page.locator(".w-bar [data-act]").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label") || ""));
+  check(wBarLabels.length === 5 && wBarLabels.every((l) => l.trim().length > 0), "挂件图标按钮有 aria-label");
+  check((await page.locator('.w-bar [data-act="mode"][data-mode="clock"]').getAttribute("aria-pressed")) === "true", "挂件模式按钮 aria-pressed 标记当前模式");
 
   // ---------- 2. 计时器 ----------
   await page.click('.w-bar [data-act="mode"][data-mode="timer"]');
   await page.waitForSelector(".w-timer:not(.hidden)");
+  check((await page.locator('.w-bar [data-act="mode"][data-mode="timer"]').getAttribute("aria-pressed")) === "true", "切换模式后 aria-pressed 同步");
   check((await page.locator(".w-timer .t-remain").textContent()) === "05:00", "计时器默认 5 分钟");
   check(((await page.locator(".w-timer .w-status").textContent()) || "").includes("共 5 分钟"), "计时器初始状态");
   check((await page.locator('.w-timer [data-act="timer-toggle"] .lbl').textContent()) === "开始", "初始按钮为开始");
@@ -276,6 +280,12 @@ try {
   check((await settings.locator("#hk-toggle").inputValue()) === "Ctrl+Alt+T", "默认显示/隐藏热键");
   check((await settings.locator("#hk-pomodoro").inputValue()) === "Ctrl+Alt+P", "默认番茄钟热键");
 
+  await settings.fill("#hk-toggle", "");
+  await settings.click("#save-hotkeys");
+  await settings.waitForTimeout(220);
+  check(((await settings.locator("#app-toast").textContent()) || "").includes("热键不能为空"), "空热键保存提示热键不能为空");
+  check((await readMock(settings)).settings.hotkey_toggle === "Ctrl+Alt+T", "空热键未写入设置");
+
   await settings.fill("#hk-toggle", "Ctrl+Alt+W");
   await settings.click("#save-hotkeys");
   await settings.waitForTimeout(280);
@@ -287,11 +297,27 @@ try {
   await settings.click('.nav-item[data-tab="appearance"]');
   await settings.waitForSelector("#style-seg");
   check((await settings.locator(".swatch").count()) === 7, "七种配色可选");
-  await settings.click('[data-theme="dark"]');
+  const swatchA11y = await settings.locator(".swatch").evaluateAll((els) =>
+    els.map((el) => ({ label: el.getAttribute("aria-label") || "", pressed: el.getAttribute("aria-pressed") || "" })),
+  );
+  check(
+    swatchA11y.length === 7 && swatchA11y.every((s) => s.label.trim().length > 0 && (s.pressed === "true" || s.pressed === "false")),
+    "配色按钮有 aria-label 与 aria-pressed",
+  );
+  check(
+    (await settings.locator('button[data-theme="system"]').getAttribute("aria-pressed")) === "true" &&
+      (await settings.locator('button[data-theme="light"]').getAttribute("aria-pressed")) === "false",
+    "主题分段按钮有 aria-pressed",
+  );
+  await settings.click('button[data-theme="dark"]');
   await settings.waitForTimeout(200);
   check((await settings.evaluate(() => document.documentElement.dataset.theme)) === "dark", "设置窗口切到深色");
-  await settings.click('[data-theme="light"]');
+  await settings.click('button[data-theme="light"]');
   await settings.waitForTimeout(200);
+  await settings.click('button[data-theme="dark"]');
+  await settings.click('button[data-theme="light"]');
+  await settings.waitForTimeout(350);
+  check((await readMock(settings)).settings.theme === "light", "连续切换主题按队列顺序保存");
 
   await settings.click('[data-style="plain"]');
   await settings.waitForTimeout(200);
@@ -425,9 +451,39 @@ try {
   check((await readMock(settings)).settings.pomo_task === "背单词", "设置页保存当前任务");
   await settings.click("#clear-stats");
   await settings.waitForSelector(".modal-box");
+  const dialogLabel = await settings.locator('.modal-box[role="dialog"]').evaluate((el) => {
+    const id = el.getAttribute("aria-labelledby") || "";
+    const title = id ? document.getElementById(id) : null;
+    return { id, title: title ? title.textContent || "" : "" };
+  });
+  check(dialogLabel.id.length > 0 && dialogLabel.title.includes("清空统计"), "确认框 aria-labelledby 指向标题");
+  check((await settings.evaluate(() => document.activeElement?.getAttribute("data-v") || "")) === "1", "确认框默认聚焦主按钮");
+  const focusTrail = [];
+  for (let i = 0; i < 6; i++) {
+    await settings.keyboard.press("Tab");
+    focusTrail.push(
+      await settings.evaluate(() => {
+        const el = document.activeElement;
+        const box = document.querySelector(".modal-box");
+        return { inside: !!el && !!box && box.contains(el), v: el ? el.getAttribute("data-v") : null };
+      }),
+    );
+  }
+  check(focusTrail.every((f) => f.inside), "Tab 焦点困在弹窗内");
+  check(focusTrail.some((f) => f.v === "0") && focusTrail.some((f) => f.v === "1"), "Tab 在弹窗按钮间循环");
+  await settings.keyboard.press("Shift+Tab");
+  check(
+    await settings.evaluate(() => {
+      const el = document.activeElement;
+      const box = document.querySelector(".modal-box");
+      return !!el && !!box && box.contains(el);
+    }),
+    "Shift+Tab 焦点仍在弹窗内",
+  );
   await settings.keyboard.press("Escape");
   await settings.waitForTimeout(160);
   check((await settings.locator(".modal-box").count()) === 0, "确认框按 Esc 关闭");
+  check((await settings.evaluate(() => document.activeElement?.id || "")) === "clear-stats", "Esc 关闭后焦点还原");
   check(((await settings.locator("#stat-today-rounds").textContent()) || "").includes("2 轮"), "Esc 关闭后未清空统计");
   await settings.click("#clear-stats");
   await settings.waitForSelector(".modal-box");
@@ -486,6 +542,27 @@ try {
   );
   check((await readMock(settings)).settings.ai.base_url === aiBefore.base_url, "拒绝明文 http 后设置未写入");
 
+  // mock 与 Rust 对齐：自定义接口缺密钥 / 模型报错
+  await settings.fill("#ai-base", "https://example.com/v1");
+  await settings.fill("#ai-model", "my-model");
+  await settings.fill("#ai-key", "");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(220);
+  check(
+    ((await settings.locator("#app-toast").textContent()) || "").includes("自定义接口地址时必须填写自己的 API 密钥"),
+    "mock 自定义接口缺密钥报错与 Rust 一致",
+  );
+  check((await readMock(settings)).settings.ai.base_url === aiBefore.base_url, "缺密钥时自定义接口未保存");
+  await settings.fill("#ai-model", "");
+  await settings.fill("#ai-key", "sk-test");
+  await settings.click("#save-ai");
+  await settings.waitForTimeout(220);
+  check(
+    ((await settings.locator("#app-toast").textContent()) || "").includes("自定义接口地址时请填写模型名"),
+    "mock 自定义接口缺模型报错与 Rust 一致",
+  );
+  check((await readMock(settings)).settings.ai.base_url === aiBefore.base_url, "缺模型时自定义接口未保存");
+
   await settings.fill("#ai-base", "https://example.com/v1");
   await settings.fill("#ai-model", "x".repeat(61));
   await settings.click("#save-ai");
@@ -540,6 +617,8 @@ try {
   await settings.click("#save-ai");
   await settings.waitForTimeout(260);
 
+  await settings.click('[data-ai-sample="设置一个 25 分钟计时器"]');
+  check((await settings.locator(".ai-input").inputValue()) === "设置一个 25 分钟计时器", "示例按钮填入输入框");
   await settings.fill(".ai-input", "设置一个 25 分钟计时器");
   await settings.click("#ai-plan-btn");
   await settings.waitForSelector("#ai-plan-box:not(.hidden)");
@@ -549,11 +628,44 @@ try {
   check(((await settings.locator(".ai-review").textContent()) || "").includes("检查通过"), "AI 智能增强检查通过显示");
   const aiMeta = (await settings.locator("#ai-meta").textContent()) || "";
   check(aiMeta.includes("类别：计时器 · 3 轮"), `类别与轮数显示（${aiMeta}）`);
+
+  // 确认前校验：输入被改动（即使没触发 input 事件）也不能执行旧计划
+  const histBeforeGuard = ((await readMock(settings)).aiHistory || []).length;
+  await settings.locator(".ai-input").evaluate((el) => {
+    el.value = "设置一个 10 分钟计时器";
+  });
+  await settings.click(".ai-confirm");
+  await settings.waitForTimeout(220);
+  check(
+    ((await settings.locator("#app-toast").textContent()) || "").includes("指令已修改，请重新生成计划"),
+    "确认前校验当前指令与计划快照不一致",
+  );
+  check(await settings.locator(".ai-confirm").isDisabled(), "校验失败后确认按钮不可用");
+  check((((await readMock(settings)).aiHistory || []).length) === histBeforeGuard, "校验失败未执行旧计划");
+
+  // 输入事件修改指令：旧计划立即作废
+  await settings.click("#ai-plan-btn");
+  await settings.waitForSelector("#ai-plan-box:not(.hidden)");
+  await settings.waitForTimeout(220);
+  check(!(await settings.locator(".ai-confirm").isDisabled()), "重新生成计划后确认按钮可用");
+  await settings.fill(".ai-input", "设置一个 20 分钟计时器");
+  await settings.waitForTimeout(140);
+  check(((await settings.locator("#ai-result").textContent()) || "").includes("指令已修改，请重新生成计划"), "输入事件修改指令后提示重新生成计划");
+  check((((await settings.locator(".ai-plan").textContent()) || "").trim()) === "", "输入事件修改指令后旧计划已清空");
+  check(await settings.locator(".ai-confirm").isDisabled(), "输入事件修改指令后确认按钮不可用");
+
+  // 重新生成正确指令后执行
+  await settings.fill(".ai-input", "设置一个 25 分钟计时器");
+  await settings.click("#ai-plan-btn");
+  await settings.waitForSelector("#ai-plan-box:not(.hidden)");
+  await settings.waitForTimeout(220);
   await settings.click(".ai-confirm");
   await settings.waitForTimeout(360);
   const aiSaved = (await readMock(settings)).settings;
   check(aiSaved.timer_h === 0 && aiSaved.timer_m === 25 && aiSaved.timer_s === 0, "AI 智能增强确认执行写入计时器默认时长");
   check(((await settings.locator(".ai-result").textContent()) || "").includes("计时器已设为 25 分钟"), "AI 智能增强执行结果提示");
+  check((((await settings.locator(".ai-plan").textContent()) || "").trim()) === "", "执行成功后计划区已清空");
+  check(await settings.locator(".ai-confirm").isDisabled(), "执行成功后确认按钮不可用");
   const histMock = (await readMock(settings)).aiHistory || [];
   check(
     histMock.length === 1 && histMock[0].undone === false && histMock[0].choice === "timer" && histMock[0].undoable === true,
@@ -635,6 +747,24 @@ try {
   check(((await settings.locator(".path-list code").first().textContent()) || "").includes("桌面时钟"), "数据页显示路径");
   await settings.click("#uninstall-btn");
   await settings.waitForSelector(".modal-box");
+  const uninstallLabel = await settings.locator('.modal-box[role="dialog"]').evaluate((el) => {
+    const id = el.getAttribute("aria-labelledby") || "";
+    const title = id ? document.getElementById(id) : null;
+    return { id, title: title ? title.textContent || "" : "" };
+  });
+  check(uninstallLabel.id.length > 0 && uninstallLabel.title.includes("卸载"), "卸载对话框 aria-labelledby 指向标题");
+  const uninstallTrail = [];
+  for (let i = 0; i < 5; i++) {
+    await settings.keyboard.press("Tab");
+    uninstallTrail.push(
+      await settings.evaluate(() => {
+        const el = document.activeElement;
+        const box = document.querySelector(".modal-box");
+        return !!el && !!box && box.contains(el);
+      }),
+    );
+  }
+  check(uninstallTrail.every(Boolean), "卸载对话框 Tab 焦点不逃逸");
   await settings.keyboard.press("Escape");
   await settings.waitForTimeout(160);
   check((await settings.locator(".modal-box").count()) === 0, "卸载对话框按 Esc 关闭");
