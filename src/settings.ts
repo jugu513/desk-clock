@@ -579,7 +579,7 @@ export async function mountSettings(root: HTMLElement, label: string): Promise<v
       </div>
       <div class="panel">
         <h3>接口</h3>
-        <p class="panel-sub">留空使用内置模型（讯飞星火 <code>lite</code>），或填写自己的 OpenAI 兼容接口。</p>
+        <p class="panel-sub">留空用内置模型（讯飞星火 <code>lite</code>），也可填 OpenAI 兼容接口。</p>
         <div class="form-grid">
           <label>接口地址<input type="text" id="ai-base" placeholder="留空使用内置地址" value="${escapeHtml(ai.base_url)}" /></label>
           <label>模型<input type="text" id="ai-model" placeholder="留空使用内置模型" value="${escapeHtml(ai.model)}" /></label>
