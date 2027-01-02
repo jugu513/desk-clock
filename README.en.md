@@ -28,13 +28,19 @@ Also available on [Releases](https://github.com/jugu513/desk-clock/releases).
 > [!NOTE]
 > Requires Windows 10 / 11 with WebView2 (built into Windows 11, present on most Windows 10). Portable green build: no registry entries, just delete the shortcuts and program files to remove it.
 
+## What's new in 0.1.1
+
+- Focus templates: save frequent task combos, one click to load
+- Daily goal: set target minutes, see today's progress in stats
+- UI polish
+
 ## Features
 
 | Scenario | Capabilities |
 | --- | --- |
 | Desktop clock | Borderless, transparent, always-on-top widget; draggable, remembers position and width, handles multiple monitors and high DPI; 24 / 12-hour time, optional seconds, date, weekday, lunar date; three styles and seven color schemes, adjustable opacity and font size |
 | Timer | Hour / minute / second input, 1 / 3 / 5 / 10 / 25 minute presets, start / pause / resume / reset, Windows notification and sound at the end |
-| Pomodoro | 25 min work / 5 min break / 4 rounds by default, configurable; automatic work / break switching, current round, remaining time and task name |
+| Pomodoro | 25 min work / 5 min break / 4 rounds by default, configurable; automatic work / break switching, current round, remaining time and task name; save frequent task combos as focus templates; a daily goal shows today progress in the stats panel |
 | Resume across restarts | Timer and pomodoro progress is written to `session.json`; unfinished runs continue after restart, finished runs notify once |
 | Pomodoro stats | Completed rounds and focus minutes per day in `stats.json`; today's numbers and a 7-day bar chart in Settings → Timer; can be cleared |
 | Sound and quiet hours | Volume 0-100, optional custom audio file (mp3 / wav / ogg / m4a / aac / flac, max 5 MB); quiet hours only show notifications, no sound, midnight-crossing ranges supported |
